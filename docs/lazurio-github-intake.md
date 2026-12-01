@@ -507,10 +507,18 @@ comment. An assignment handoff that ends without a result gets no comment.
   one that settled it (the version is part of what is stored), and at least
   every `OMB_GITHUB_INTAKE_RESETTLE_MINUTES` regardless. The records stay the
   ledger, so judging again never hands anything over twice.
-- One poll at a time, every interval. On a GitHub rate limit, or when GitHub
-  cannot be asked at all, the interval doubles up to 30 minutes and returns
-  to normal after a good poll. A single pull request that fails is retried
-  next poll without slowing the rest.
+- One poll at a time, every interval, spread by a random ±20 % so two
+  intakes under one account do not ask in the same second.
+- Every `gh api` call asks for the response headers (`--include`). When
+  GitHub refuses a call with a rate limit and states how long to wait
+  (`retry-after`, or `x-ratelimit-reset` with `x-ratelimit-remaining: 0`,
+  measured by the response's `date`), the next poll waits exactly that, up to
+  an hour, plus up to 20 % of the interval. When it states nothing, or GitHub
+  cannot be asked at all, the wait doubles from twice the interval, at least
+  a minute and at most 5 minutes, shortened by up to 20 %
+  ([GitHub: exceeding the rate limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)).
+  A good poll returns to the interval. A single pull request that fails is
+  retried next poll without slowing the rest.
 - At most four `gh` calls run at once.
 - An idle poll asks GitHub who the account is and runs three searches (plus
   one per owner in the `organization` scope; the list of pushable
@@ -535,7 +543,11 @@ comment. An assignment handoff that ends without a result gets no comment.
 `gh_missing`, `gh_signed_out`, `no_target`, `paused`, `queue_full`,
 `rate_limited`, `needs_recovery`, `error`), the account, the target bot,
 `persona` (the name the intake's own comments name and sign with), the webhook id, the
-configuration, `lastPollAt`, `lastSuccessAt`, `nextPollInMs`, `lastError`,
+configuration, `lastPollAt`, `lastSuccessAt`, `nextPollInMs` (the wait chosen
+after the last poll), `lastError`, `lastRateLimit` (the latest refusal for a
+rate limit: the call without its query, the HTTP status, `retryAfter`,
+`resource`, `remaining`, `reset` and `date` as GitHub sent them, when, and
+`waitMs`; it stays after good polls),
 `needsRecovery` (how many open pull requests are in `needs_recovery`, as of
 the last poll that read them), `attempts` (the review attempts that ran for
 each `owner/repo#n` among them), `oldestOwed` (minutes since the oldest
@@ -551,7 +563,10 @@ doesn't hide a read failure beside it. Status also exposes
 and returns the poll summary with the status. Both need the admin scope
 (the owner on loopback). The server log carries `[github-intake]` lines for
 changes of state, deliveries, own pull requests, ignored instructions and
-recovery comments, posted or refused.
+recovery comments, posted or refused. A rate-limited poll logs one line:
+`[github-intake] rate_limited: gh api search/issues http=403 retry-after=60
+resource=search remaining=12 reset=… wait=69s: …`, `-` for a header GitHub
+did not send.
 
 ## Security notes
 

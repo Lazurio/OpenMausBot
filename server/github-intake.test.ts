@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ghText, type GhResult } from "./github-intake-gh.ts";
+import { classify, GhError, ghText, longestRefusal, spawnGh, splitIncluded, type GhResult } from "./github-intake-gh.ts";
+import { PACE_CAP_MS, PACE_MIN_REFUSAL_MS, PACE_SPREAD, pollDelayMs } from "./github-intake-pace.ts";
 import { loggedEnvironment } from "./github-intake-deployments.ts";
 import {
   GithubIntake,
@@ -986,6 +987,80 @@ describe("GitHub intake: polling", () => {
     await h.intake.pollOnce();
     expect(h.intake.status()).toMatchObject({ state: "ok", nextPollInMs: 60_000 });
     expect(h.queued).toHaveLength(1);
+  });
+
+  it("waits as long as GitHub's retry-after says, plus spread, and logs and reports the refusal without the query", async () => {
+    const h = harness();
+    h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    const reset = Math.floor(h.github.now / 1_000) + 1_800;
+    h.github.refuse = { prefix: "search/issues", headers: { "retry-after": "120", "x-ratelimit-resource": "search", "x-ratelimit-remaining": "25", "x-ratelimit-reset": String(reset) } };
+    await h.intake.pollOnce();
+    // 120 s stated, plus half of the spread of the 90 s interval.
+    expect(h.intake.status()).toMatchObject({
+      state: "rate_limited", nextPollInMs: 129_000,
+      lastRateLimit: { call: "gh api search/issues", status: 403, retryAfter: 120, resource: "search", remaining: 25, reset, at: h.github.now, waitMs: 129_000 },
+    });
+    const line = h.logs.filter((entry) => entry.startsWith("[github-intake] rate_limited: "));
+    expect(line).toEqual([expect.stringContaining(`gh api search/issues http=403 retry-after=120 resource=search remaining=25 reset=${new Date(reset * 1_000).toISOString()} wait=129s`)]);
+    expect(line[0]).not.toMatch(/review-requested|henry-bot/);
+
+    // A second refusal with the same stated time waits the same, not longer.
+    await h.intake.pollOnce();
+    expect(h.intake.status().nextPollInMs).toBe(129_000);
+
+    h.github.refuse = null;
+    h.github.advance(130_000);
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "ok", nextPollInMs: 90_000, lastRateLimit: { retryAfter: 120 } });
+    expect(h.queued).toHaveLength(1);
+  });
+
+  it("with no requests remaining waits until GitHub's reset, measured by GitHub's own clock", async () => {
+    const h = harness();
+    const date = h.github.now - 7_000;
+    const reset = Math.floor(date / 1_000) + 600;
+    h.github.refuse = { prefix: "user", status: 429, headers: { date: new Date(date).toUTCString(), "x-ratelimit-resource": "core", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) } };
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "rate_limited", nextPollInMs: reset * 1_000 - date + 9_000, lastRateLimit: { call: "gh api user", status: 429, remaining: 0 } });
+    expect(h.logs.at(-1)).toMatch(/^\[github-intake\] rate_limited: gh api user http=429 retry-after=- resource=core remaining=0 reset=\S+Z wait=\d+s: gh api user: /);
+  });
+
+  it("without a stated time never waits past the cap, at any number of refusals", async () => {
+    const h = harness();
+    h.github.refuse = { prefix: "search/issues", headers: {} };
+    const waits: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      await h.intake.pollOnce();
+      waits.push(h.intake.status().nextPollInMs);
+    }
+    expect(Math.max(...waits)).toBeLessThanOrEqual(PACE_CAP_MS);
+    expect(waits.at(-1)).toBe(Math.round(PACE_CAP_MS * (1 - PACE_SPREAD / 2)));
+    expect(h.intake.status().lastRateLimit).toMatchObject({ call: "gh api search/issues", status: 403 });
+    expect(h.intake.status().lastRateLimit).not.toHaveProperty("retryAfter");
+  });
+
+  it("spreads every wait within its bounds, and the spread is never zero", () => {
+    const interval = 90_000;
+    for (const r of [0, 0.25, 0.5, 0.999_999]) {
+      const random = () => r;
+      const normal = pollDelayMs(interval, 0, undefined, random);
+      expect(normal).toBeGreaterThanOrEqual(interval * (1 - PACE_SPREAD));
+      expect(normal).toBeLessThanOrEqual(interval * (1 + PACE_SPREAD));
+      const stated = pollDelayMs(interval, 1, 120_000, random);
+      expect(stated).toBeGreaterThanOrEqual(120_000);
+      expect(stated).toBeLessThanOrEqual(120_000 + PACE_SPREAD * interval);
+      for (let failures = 1; failures < 12; failures++) {
+        const guess = pollDelayMs(interval, failures, undefined, random);
+        expect(guess).toBeGreaterThanOrEqual(PACE_MIN_REFUSAL_MS);
+        expect(guess).toBeLessThanOrEqual(Math.min(PACE_CAP_MS, interval * 2 ** failures));
+      }
+    }
+    // GitHub's stated time is obeyed up to an hour, never less than it says.
+    expect(pollDelayMs(interval, 1, 3 * 60 * 60_000, () => 0)).toBe(60 * 60_000);
+    for (const failures of [0, 1, 5]) {
+      const samples = new Set(Array.from({ length: 50 }, () => pollDelayMs(interval, failures, failures === 1 ? 60_000 : undefined, Math.random)));
+      expect(samples.size).toBeGreaterThan(1);
+    }
   });
 
   it("retries a pull request whose details failed, without losing the others", async () => {
@@ -2653,5 +2728,61 @@ describe("GitHub intake: the inputs a release's verify job logged", () => {
     await expect(ghText(old, "repos/acme/fork/actions/jobs/1/logs")).resolves.toBe("log");
     expect(seen).toEqual([["api", "--allow-escape-sequences", "repos/acme/fork/actions/jobs/1/logs"], ["api", "repos/acme/fork/actions/jobs/1/logs"]]);
     await expect(ghText(async () => ({ ok: false, code: 1, stderr: "gh: Not Found (HTTP 404)" }), "repos/x/y/actions/jobs/2/logs")).rejects.toThrow(/actions\/jobs\/2\/logs/);
+  });
+});
+
+describe("GitHub intake: what gh says about a refused call", () => {
+  /** A refusal as `gh api --include` prints it (gh 2.106): the status line, CRLF headers, a blank line, the body. */
+  const refusal = [
+    "HTTP/2.0 403 Forbidden",
+    "Content-Type: application/json; charset=utf-8\r",
+    "Date: Tue, 01 Dec 2026 14:14:00 GMT\r",
+    "Retry-After: 60\r",
+    "X-Ratelimit-Remaining: 4085\r",
+    "X-Ratelimit-Reset: 1796162762\r",
+    "X-Ratelimit-Resource: core\r",
+    "\r",
+    '{"message":"You have exceeded a secondary rate limit."}',
+  ].join("\n");
+
+  it("splits the status, the headers and the body, and passes output without a status line through as the body", () => {
+    expect(splitIncluded(refusal)).toEqual({
+      status: 403,
+      headers: { "content-type": "application/json; charset=utf-8", date: "Tue, 01 Dec 2026 14:14:00 GMT", "retry-after": "60", "x-ratelimit-remaining": "4085", "x-ratelimit-reset": "1796162762", "x-ratelimit-resource": "core" },
+      body: '{"message":"You have exceeded a secondary rate limit."}',
+    });
+    expect(splitIncluded("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n[1,\n\n2]")).toMatchObject({ status: 200, body: "[1,\n\n2]" });
+    expect(splitIncluded("")).toEqual({ body: "" });
+  });
+
+  it("counts a 403 or 429 with retry-after or no requests remaining as a rate limit, whatever its text", () => {
+    const refused = (status: number, headers: Record<string, string>) => classify({ ok: false, code: 1, stderr: "gh: Forbidden (HTTP 403)", status, headers });
+    expect(refused(403, { "retry-after": "60" })).toBe("rate_limited");
+    expect(refused(429, { "x-ratelimit-remaining": "0" })).toBe("rate_limited");
+    expect(refused(403, { "x-ratelimit-remaining": "12" })).toBe("failed");
+    expect(refused(404, { "retry-after": "60" })).toBe("failed");
+  });
+
+  it("picks the refusal GitHub asked to wait longest for", () => {
+    const now = Date.parse("2026-12-01T14:14:00Z");
+    const error = (limit: GhError["limit"]) => new GhError("rate_limited", "refused", limit);
+    expect(longestRefusal([new Error("other"), error({ call: "gh api a" }), error({ call: "gh api b", retryAfter: 30 }), error({ call: "gh api c", remaining: 0, reset: now / 1_000 + 90 })], now)).toMatchObject({ call: "gh api c" });
+    expect(longestRefusal([error({ call: "gh api a" })], now)).toEqual({ call: "gh api a" });
+    expect(longestRefusal([new GhError("failed", "no")], now)).toBeUndefined();
+  });
+
+  it("asks gh for the response headers and keeps them on a refusal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-fake-gh-"));
+    dirs.push(dir);
+    const bin = join(dir, "gh");
+    writeFileSync(bin, `#!/usr/bin/env node
+process.stdout.write(${JSON.stringify(refusal)});
+process.stderr.write(JSON.stringify(process.argv.slice(2)) + "\\ngh: You have exceeded a secondary rate limit (HTTP 403)");
+process.exit(1);
+`, { mode: 0o755 });
+    const result = await spawnGh(bin)(["api", "search/issues?q=x"]);
+    expect(result).toMatchObject({ ok: false, code: 1, status: 403, headers: { "retry-after": "60", "x-ratelimit-resource": "core" } });
+    expect(!result.ok && JSON.parse(result.stderr.split("\n")[0])).toEqual(["api", "--include", "search/issues?q=x"]);
+    expect(!result.ok && classify(result)).toBe("rate_limited");
   });
 });
