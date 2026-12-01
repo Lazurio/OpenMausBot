@@ -17,7 +17,8 @@ import { dirname } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
-import { classify, GhError, ghText, type GhRunner } from "./github-intake-gh.ts";
+import { ghFailure, GhError, ghText, longestRefusal, statedWaitMs, type GhRunner, type RateLimit } from "./github-intake-gh.ts";
+import { pollDelayMs, refusalLine } from "./github-intake-pace.ts";
 import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./github-intake-config.ts";
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
@@ -35,7 +36,6 @@ export const INTAKE_EVENT_TYPES = ["github.review", "github.publish", "github.de
 /** Unfinished runs the intake webhook may hold; the leader distributes them. */
 export const INTAKE_MAX_PENDING_RUNS = 6;
 
-const MAX_BACKOFF_MS = 30 * 60_000;
 const GH_CONCURRENCY = 4;
 const SEARCH_PAGES = 3;
 const LIST_PAGES = 10;
@@ -170,6 +170,8 @@ export interface GithubIntakeStatus {
   lastSuccessAt?: number;
   nextPollInMs: number;
   lastError?: string;
+  /** The latest call GitHub refused with a rate limit: what its headers said, when, and how long the intake then waited. */
+  lastRateLimit?: RateLimit & { at: number; waitMs: number };
   /** Open pull requests in `needs_recovery`, as of the last poll that read them. */
   needsRecovery: number;
   /** Review attempts that ran for each `owner/repo#n` in `needs_recovery`. */
@@ -212,6 +214,8 @@ export interface GithubIntakeOptions {
   progressAt?: ProgressAt;
   /** Whether work a run's conversation handed out is still live: until it ends, the run holds its pull request. */
   workLive?: WorkLive;
+  /** A number in [0, 1) that spreads every wait between polls. */
+  random?: () => number;
 }
 
 type Role = "requested" | "reviewed" | "organization" | "assigned";
@@ -256,6 +260,8 @@ export class GithubIntake {
     lastPollAt?: number;
     lastSuccessAt?: number;
     lastError?: string;
+    nextPollInMs?: number;
+    rateLimit?: RateLimit & { at: number; waitMs: number };
     needsRecovery: number;
     attempts: Record<string, number>;
     oldestOwed: number | null;
@@ -304,14 +310,9 @@ export class GithubIntake {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.pollOnce().finally(() => this.schedule(this.nextDelayMs()));
+      void this.pollOnce().finally(() => this.schedule(this.current.nextPollInMs ?? this.config.intervalMs));
     }, delayMs);
     this.timer.unref?.();
-  }
-
-  private nextDelayMs(): number {
-    if (!this.failures) return this.config.intervalMs;
-    return Math.min(MAX_BACKOFF_MS, this.config.intervalMs * 2 ** this.failures);
   }
 
   status(): GithubIntakeStatus {
@@ -333,8 +334,9 @@ export class GithubIntake {
       ...(this.state.assignmentActivatedAt !== undefined ? { assignmentActivatedAt: this.state.assignmentActivatedAt } : {}),
       ...(this.current.lastPollAt ? { lastPollAt: this.current.lastPollAt } : {}),
       ...(this.current.lastSuccessAt ? { lastSuccessAt: this.current.lastSuccessAt } : {}),
-      nextPollInMs: this.nextDelayMs(),
+      nextPollInMs: this.current.nextPollInMs ?? this.config.intervalMs,
       ...(this.current.lastError ? { lastError: this.current.lastError } : {}),
+      ...(this.current.rateLimit ? { lastRateLimit: { ...this.current.rateLimit } } : {}),
       needsRecovery: this.current.needsRecovery,
       attempts: { ...this.current.attempts },
       oldestOwed: this.current.oldestOwed,
@@ -359,16 +361,18 @@ export class GithubIntake {
     const previous = this.current.state;
     // Back off on a rate limit, and on a failure before any pull request
     // could be looked at; a single pull request failing does not slow the rest.
-    const finish = (state: IntakeHealth, error?: string, backoff = state === "rate_limited") => {
+    const finish = (state: IntakeHealth, error?: string, backoff = state === "rate_limited", refusal?: RateLimit) => {
       summary.state = state;
       this.current.state = state;
       if (error) this.current.lastError = error;
       else delete this.current.lastError;
       if (backoff) this.failures++;
       else this.failures = 0;
+      const waitMs = this.current.nextPollInMs = pollDelayMs(this.config.intervalMs, this.failures, refusal && statedWaitMs(refusal, this.now()), this.options.random ?? Math.random);
+      if (refusal) this.current.rateLimit = { ...refusal, at: this.now(), waitMs };
       if (state === "ok") this.current.lastSuccessAt = this.now();
       if (state !== previous || (error && state !== "ok")) {
-        this.log(`[github-intake] ${state}${error ? `: ${error}` : ""}`);
+        this.log(`[github-intake] ${state}${refusal ? `: ${refusalLine(refusal, waitMs)}` : ""}${error ? `: ${error}` : ""}`);
       }
       return summary;
     };
@@ -425,16 +429,16 @@ export class GithubIntake {
 
     // Every problem of the poll is in its message, so none masks another.
     const message = [...deferred.map((entry) => entry.message), ...errors.map(errorText)].join("; ");
-    const rateLimited = errors.find((error) => error instanceof GhError && error.kind === "rate_limited");
-    if (rateLimited) return finish("rate_limited", message);
+    const refusal = longestRefusal(errors, this.now());
+    if (refusal) return finish("rate_limited", message, true, refusal);
     if (!candidates) return finish("error", message, true);
     if (deferred.length) return finish(deferred[0].state, message);
     if (errors.length) return finish("error", message);
     return finish("ok");
   }
 
-  private failed(finish: (state: IntakeHealth, error?: string, backoff?: boolean) => PollSummary, error: unknown): PollSummary {
-    if (error instanceof GhError && error.kind === "rate_limited") return finish("rate_limited", errorText(error));
+  private failed(finish: (state: IntakeHealth, error?: string, backoff?: boolean, refusal?: RateLimit) => PollSummary, error: unknown): PollSummary {
+    if (error instanceof GhError && error.kind === "rate_limited") return finish("rate_limited", errorText(error), true, error.limit ?? {});
     return finish("error", errorText(error), true);
   }
 
@@ -1011,10 +1015,7 @@ export class GithubIntake {
 
   private async api<T>(path: string, schema: z.ZodType<T>, flags: readonly string[] = []): Promise<T> {
     const result = await this.limited(() => this.options.gh(["api", ...flags, path]));
-    if (!result.ok) {
-      const kind = classify(result);
-      throw new GhError(kind, `gh api ${path.split("?")[0]}: ${result.stderr.split("\n")[0] || `exit ${result.code}`}`);
-    }
+    if (!result.ok) throw ghFailure(path, result);
     let value: unknown;
     try {
       value = JSON.parse(result.stdout);
