@@ -6,7 +6,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { classify, GhError, ghText, longestRefusal, spawnGh, splitIncluded, type GhResult } from "./github-intake-gh.ts";
 import { PACE_CAP_MS, PACE_MIN_REFUSAL_MS, PACE_SPREAD, pollDelayMs } from "./github-intake-pace.ts";
@@ -89,7 +89,7 @@ class FakeGitHub {
   login: string | null = "henry-bot";
   missing = false;
   rateLimited = false;
-  /** Calls whose path starts with `prefix` are refused as GitHub refuses a rate-limited call, with these response headers. */
+  /** Calls (as `calls` lists them) that start with `prefix` are refused as GitHub refuses a rate-limited call, with these response headers. */
   refuse: { prefix: string; headers: Record<string, string>; status?: number } | null = null;
   failing: string | null = null;
   /** The `gh` error a new conversation comment gets instead of being posted. */
@@ -195,12 +195,13 @@ class FakeGitHub {
     expect(args[0]).toBe("api");
     const path = args[args.length - 1];
     const method = args.includes("--method") ? args[args.indexOf("--method") + 1] : "GET";
-    this.calls.push(method === "GET" ? path : `${method} ${path}`);
+    const call = method === "GET" ? path : `${method} ${path}`;
+    this.calls.push(call);
     if (this.login === null) {
       return { ok: false, code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" };
     }
     if (this.rateLimited) return { ok: false, code: 1, stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)" };
-    if (this.refuse && path.startsWith(this.refuse.prefix)) {
+    if (this.refuse && call.startsWith(this.refuse.prefix)) {
       return { ok: false, code: 1, stderr: "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)", status: this.refuse.status ?? 403, headers: this.refuse.headers };
     }
     if (this.failing && path.startsWith(this.failing)) return { ok: false, code: 1, stderr: "gh: Server Error (HTTP 502)" };
@@ -1015,6 +1016,30 @@ describe("GitHub intake: polling", () => {
     expect(h.queued).toHaveLength(1);
   });
 
+  it("a manual poll that is refused sets the running timer to GitHub's wait, so the timer never asks sooner", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness();
+      const polls = () => h.github.calls.filter((call) => call === "user").length;
+      h.intake.start(60_000);
+      h.github.refuse = { prefix: "search/issues", headers: { "retry-after": "600" } };
+      await h.intake.pollOnce();
+      expect(polls()).toBe(1);
+      expect(h.intake.status().nextPollInMs).toBe(609_000);
+      await vi.advanceTimersByTimeAsync(608_000);
+      expect(polls()).toBe(1);
+      h.github.refuse = null;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(polls()).toBe(2);
+      expect(h.intake.status()).toMatchObject({ state: "ok", nextPollInMs: 90_000 });
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(polls()).toBe(3);
+      h.intake.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("with no requests remaining waits until GitHub's reset, measured by GitHub's own clock", async () => {
     const h = harness();
     const date = h.github.now - 7_000;
@@ -1416,19 +1441,31 @@ describe("GitHub intake: a review run that ends without a verdict is told on the
     expect(h.logs.filter((line) => line.includes("could not tell the pull request") && line.includes("exceeds the verification bound"))).toHaveLength(2);
   });
 
-  it("keeps needs_recovery and keeps working when GitHub refuses the comment, then posts it once on a later poll", async () => {
+  it("keeps needs_recovery and keeps working when GitHub refuses the comment, waits out a rate limit, then posts it once on a later poll", async () => {
     const h = noticeHarness();
     const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
     await h.intake.pollOnce();
     h.runs.set("run-1", { status: "completed" });
-    for (const refusal of ["gh: Resource not accessible by integration (HTTP 403)", "gh: API rate limit exceeded for user ID 1. (HTTP 403)"]) {
-      h.github.refuseComments = refusal;
-      await h.intake.pollOnce();
-      expect(h.intake.status()).toMatchObject({ state: "needs_recovery", needsRecovery: 1, nextPollInMs: 90_000 });
-    }
+    h.github.refuseComments = "gh: Resource not accessible by integration (HTTP 403)";
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "needs_recovery", needsRecovery: 1, nextPollInMs: 90_000 });
+    // A rate limit on the notice makes the poll wait, and the pull request stays in recovery.
+    h.github.refuseComments = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "rate_limited", needsRecovery: 1, nextPollInMs: 162_000, lastRateLimit: { call: "gh api repos/acme/app/issues/7/comments" } });
+    h.github.refuseComments = null;
+    h.github.refuse = { prefix: "POST repos/acme/app/issues/7/comments", headers: { "retry-after": "300", "x-ratelimit-resource": "core", "x-ratelimit-remaining": "4000" } };
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({
+      state: "rate_limited", needsRecovery: 1, nextPollInMs: 309_000,
+      lastRateLimit: { call: "gh api repos/acme/app/issues/7/comments", status: 403, retryAfter: 300, resource: "core", remaining: 4000, waitMs: 309_000 },
+    });
+    expect(h.intake.status().lastError).toMatch(/acme\/app#7: Native review run completed/);
+    h.github.refuse = null;
+    h.github.refuseComments = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
     expect(notices(pr)).toHaveLength(0);
     expect(h.intake.status().recent.some((record) => record.outcome === "notified")).toBe(false);
-    expect(h.logs.filter((line) => line.includes("could not tell the pull request"))).toHaveLength(2);
+    expect(h.logs.filter((line) => line.includes("could not tell the pull request"))).toHaveLength(3);
 
     h.github.pr({ repo: "acme/app", number: 8, requested: ["henry-bot"] });
     await h.intake.pollOnce();

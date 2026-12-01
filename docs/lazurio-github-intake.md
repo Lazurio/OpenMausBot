@@ -498,7 +498,8 @@ closed, as on a long assignment history) and the pull request stays
 `needs_recovery`. A comment GitHub refuses (a rate limit, a missing
 permission) changes nothing else: the pull request stays `needs_recovery`,
 the other pull requests are handled as before, and a later poll posts the
-comment. An assignment handoff that ends without a result gets no comment.
+comment. A rate limit there also makes the poll `rate_limited` and the next
+poll waits for it, like any other refused call. An assignment handoff that ends without a result gets no comment.
 
 ## Polling, limits and state
 
@@ -517,8 +518,9 @@ comment. An assignment handoff that ends without a result gets no comment.
   cannot be asked at all, the wait doubles from twice the interval, at least
   a minute and at most 5 minutes, shortened by up to 20 %
   ([GitHub: exceeding the rate limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)).
-  A good poll returns to the interval. A single pull request that fails is
-  retried next poll without slowing the rest.
+  A good poll returns to the interval. Every poll sets the timer to the wait
+  it chose, a manual one (`POST /api/github-intake/poll`) too. A single pull
+  request that fails is retried next poll without slowing the rest.
 - At most four `gh` calls run at once.
 - An idle poll asks GitHub who the account is and runs three searches (plus
   one per owner in the `organization` scope; the list of pushable

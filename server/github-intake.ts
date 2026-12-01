@@ -310,7 +310,7 @@ export class GithubIntake {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.pollOnce().finally(() => this.schedule(this.current.nextPollInMs ?? this.config.intervalMs));
+      void this.pollOnce();
     }, delayMs);
     this.timer.unref?.();
   }
@@ -345,10 +345,10 @@ export class GithubIntake {
     };
   }
 
-  /** One poll. Concurrent callers share the poll in flight. */
+  /** One poll. Concurrent callers share the poll in flight. Every poll, a manual one too, sets the timer to the wait it chose. */
   pollOnce(): Promise<PollSummary> {
     if (!this.running) {
-      this.running = this.poll().finally(() => { this.running = null; });
+      this.running = this.poll().finally(() => { this.running = null; this.schedule(this.current.nextPollInMs ?? this.config.intervalMs); });
     }
     return this.running;
   }
@@ -366,8 +366,7 @@ export class GithubIntake {
       this.current.state = state;
       if (error) this.current.lastError = error;
       else delete this.current.lastError;
-      if (backoff) this.failures++;
-      else this.failures = 0;
+      this.failures = backoff ? this.failures + 1 : 0;
       const waitMs = this.current.nextPollInMs = pollDelayMs(this.config.intervalMs, this.failures, refusal && statedWaitMs(refusal, this.now()), this.options.random ?? Math.random);
       if (refusal) this.current.rateLimit = { ...refusal, at: this.now(), waitMs };
       if (state === "ok") this.current.lastSuccessAt = this.now();
@@ -751,7 +750,7 @@ export class GithubIntake {
   /** One conversation comment per head. The record is pruned with age and
    * lost with the state file, so the account's own earlier comment on the
    * pull request counts too, and a conversation too long to read completely
-   * gets none. A failed post is tried again on a later poll. */
+   * gets none. A failed post is tried again on a later poll; a rate limit also makes the poll wait. */
   private async tellRecovery(repo: string, number: number, head: string, account: string, notice: string): Promise<void> {
     const key = `recovery-notice:${repo}#${number}@${head}`;
     if (this.hasRecord(key)) return;
@@ -764,6 +763,7 @@ export class GithubIntake {
       if (!earlier) this.log(`[github-intake] ${repo}#${number} at ${head.slice(0, 12)}: told the pull request that its review run ended without a verdict`);
     } catch (error) {
       this.log(`[github-intake] ${repo}#${number} at ${head.slice(0, 12)}: could not tell the pull request that its review run ended without a verdict, trying again next poll: ${errorText(error)}`);
+      if (error instanceof GhError && error.kind === "rate_limited") throw error;
       return;
     }
     this.record({ key, kind: "review", outcome: "notified", repository: repo, number, headSha: head, reason: `told the pull request that its review run ended without a verdict${url ? `: ${url}` : ""}` });
