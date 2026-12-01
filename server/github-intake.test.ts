@@ -88,6 +88,8 @@ class FakeGitHub {
   login: string | null = "henry-bot";
   missing = false;
   rateLimited = false;
+  /** Calls whose path starts with `prefix` are refused as GitHub refuses a rate-limited call, with these response headers. */
+  refuse: { prefix: string; headers: Record<string, string>; status?: number } | null = null;
   failing: string | null = null;
   /** The `gh` error a new conversation comment gets instead of being posted. */
   refuseComments: string | null = null;
@@ -197,6 +199,9 @@ class FakeGitHub {
       return { ok: false, code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" };
     }
     if (this.rateLimited) return { ok: false, code: 1, stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)" };
+    if (this.refuse && path.startsWith(this.refuse.prefix)) {
+      return { ok: false, code: 1, stderr: "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)", status: this.refuse.status ?? 403, headers: this.refuse.headers };
+    }
     if (this.failing && path.startsWith(this.failing)) return { ok: false, code: 1, stderr: "gh: Server Error (HTTP 502)" };
     const url = new URL(path, "https://api.github.test/");
     const page = Number(url.searchParams.get("page") || 1);
@@ -410,6 +415,7 @@ function harness(overrides: Partial<GithubIntakeConfig> & { assignmentHandoff?: 
     bots: () => bots,
     log: (line) => logs.push(line),
     now: () => github.now,
+    random: () => 0.5,
   };
   const intake = new GithubIntake(intakeOptions);
   return {
@@ -963,16 +969,17 @@ describe("GitHub intake: durability", () => {
 // ── polling behaviour ─────────────────────────────────────────────────────
 
 describe("GitHub intake: polling", () => {
-  it("backs off on a rate limit and returns to the interval after a good poll", async () => {
+  it("backs off on a rate limit without a stated time, under five minutes, and returns to the interval after a good poll", async () => {
     const h = harness({ intervalMs: 60_000 });
     h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
     h.github.rateLimited = true;
     await h.intake.pollOnce();
-    expect(h.intake.status()).toMatchObject({ state: "rate_limited", nextPollInMs: 120_000 });
+    // The growing guess, shortened by the spread: 120 s × 0.9, 240 s × 0.9, then the five-minute cap × 0.9.
+    expect(h.intake.status()).toMatchObject({ state: "rate_limited", nextPollInMs: 108_000 });
     await h.intake.pollOnce();
-    expect(h.intake.status().nextPollInMs).toBe(240_000);
+    expect(h.intake.status().nextPollInMs).toBe(216_000);
     for (let i = 0; i < 10; i++) await h.intake.pollOnce();
-    expect(h.intake.status().nextPollInMs).toBe(30 * 60_000);
+    expect(h.intake.status().nextPollInMs).toBe(270_000);
     expect(h.queued).toHaveLength(0);
 
     h.github.rateLimited = false;
