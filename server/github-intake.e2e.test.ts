@@ -24,8 +24,9 @@ const FAKE_GH = String.raw`#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const path = args[args.length - 1];
-const out = (value) => { process.stdout.write(JSON.stringify(value)); process.exit(0); };
-if (args[0] !== "api") { process.stderr.write("unexpected command"); process.exit(2); }
+const head = (status) => (args.includes("--include") ? "HTTP/2.0 " + status + "\nContent-Type: application/json\r\nX-Ratelimit-Resource: core\r\n\r\n" : "");
+const out = (value) => { process.stdout.write(head("200 OK") + JSON.stringify(value)); process.exit(0); };
+if (args[0] !== "api" || args[1] !== "--include") { process.stderr.write("unexpected command"); process.exit(2); }
 const url = new URL(path, "https://api.github.test/");
 if (args.includes("POST")) {
   if (url.pathname !== "/repos/acme/app/issues/42/comments") { process.stderr.write("gh: Not Found (HTTP 404)"); process.exit(1); }
@@ -61,6 +62,7 @@ if (url.pathname === "/repos/acme/app/issues/42/events") out([
   ...(state.rerequested ? [{id: state.requestId ?? 91, event: "review_requested", actor: {login: "alice", id: 11}, review_requester: {login: "alice", id: 11}, requested_reviewer: {login: "henry-bot", id: 12}, created_at: state.requestedAt}] : []),
 ]);
 if (url.pathname === "/repos/acme/app/collaborators/alice/permission") out({permission: "write", role_name: "write", user: {login: "alice", id: 11}});
+process.stdout.write(head("404 Not Found") + JSON.stringify({ message: "Not Found" }));
 process.stderr.write("gh: Not Found (HTTP 404)");
 process.exit(1);
 `;
