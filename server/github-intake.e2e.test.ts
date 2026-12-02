@@ -170,7 +170,7 @@ describe.skipIf(process.platform === "win32")("a server started with OMB_GITHUB_
     expect(state).toMatchObject({ version: 1, webhookId: hook.id });
   });
 
-  it("passes a new assignment through the real native queue without a publish comment", async () => {
+  it("passes the assignment of an approved head through the real native queue and tells the pull request once when it ends without a result", async () => {
     writeFileSync(calls, "");
     const activated = (await api("GET", "/api/github-intake")).body.assignmentActivatedAt;
     expect(activated).toBeGreaterThan(0);
@@ -190,8 +190,10 @@ describe.skipIf(process.platform === "win32")("a server started with OMB_GITHUB_
     expect(transcript).toContain("assignee_id");
     const again = await api("POST", "/api/github-intake/poll");
     expect(again.body.summary).toMatchObject({ delivered: 0, state: "needs_recovery" });
-    expect(readFileSync(calls, "utf8")).not.toContain("/comments");
-    expect(comments()).toHaveLength(1);
+    expect(comments()).toHaveLength(2);
+    expect(comments().at(-1)).toMatch(/^The completion handed over by assignment for head [0-9a-f]{40} ended without a merge or a handover/);
+    await api("POST", "/api/github-intake/poll");
+    expect(comments()).toHaveLength(2);
   });
 
   it("hands a new request on an already reviewed head to the native queue once", async () => {

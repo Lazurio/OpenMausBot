@@ -1212,10 +1212,10 @@ describe("GitHub intake: polling", () => {
 
 
 describe("GitHub intake: assignment handoff", () => {
-  it("hands over a new assignment without a publication comment and only once across restart", async () => {
+  it("hands over a new assignment of an approved head without a publication comment and only once across restart", async () => {
     const h = harness({ assignmentHandoff: true });
     h.github.permissions.set("acme/app:alice", "write");
-    const pr = h.github.pr({ repo: "acme/app", number: 42 });
+    const pr = h.github.pr({ repo: "acme/app", number: 42, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
     h.github.assign(pr, "henry-bot", "alice");
     await h.intake.pollOnce();
     await new GithubIntake(h.intakeOptions).pollOnce();
@@ -1245,14 +1245,126 @@ describe("GitHub intake: assignment handoff", () => {
     expect(intake.status().recent).toContainEqual(expect.objectContaining({ outcome: "ignored" }));
   });
 
-  it("keeps a reviewer request review-only and coalesces an assigned review into one completion task", async () => {
+  it("keeps a reviewer request review-only and gives an assigned head without an approval its review before the completion", async () => {
     const h = harness({ assignmentHandoff: true });
     h.github.permissions.set("acme/app:alice", "write");
     h.github.pr({ repo: "acme/app", number: 1, requested: ["henry-bot"] });
     const pr = h.github.pr({ repo: "acme/app", number: 2, requested: ["henry-bot"] });
     h.github.assign(pr, "henry-bot", "alice");
     await h.intake.pollOnce();
-    expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "review"], [2, "publish"]]);
+    expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "review"], [2, "review"]]);
+    h.github.review(pr, "henry-bot", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().filter(e => e.number === 2).map(e => e.kind)).toEqual(["review", "publish"]);
+  });
+
+  it("gives a pull request assigned before any review its review first, then the completion from the same assignment", async () => {
+    const h = harness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42 });
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    expect(h.events()).toEqual([expect.objectContaining({ kind: "review", reason: "assignment_review", head_sha: HEAD_A })]);
+    await h.intake.pollOnce();
+    expect(h.events()).toHaveLength(1);
+    h.github.review(pr, "henry-bot", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().map(e => e.kind)).toEqual(["review", "publish"]);
+    expect(h.events()[1]).toMatchObject({ reason: "assignment_handoff", head_sha: HEAD_A, assignment: expect.objectContaining({ event_id: 1 }) });
+  });
+
+  it("hands nothing over after a request for changes, then reviews and completes the new head", async () => {
+    const h = harness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42 });
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    h.github.review(pr, "henry-bot", "CHANGES_REQUESTED");
+    await h.intake.pollOnce();
+    expect(h.events().map(e => e.kind)).toEqual(["review"]);
+    h.github.push(pr, HEAD_B);
+    await h.intake.pollOnce();
+    expect(h.events().map(e => [e.kind, e.head_sha])).toEqual([["review", HEAD_A], ["review", HEAD_B]]);
+    h.github.review(pr, "henry-bot", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().map(e => [e.kind, e.head_sha])).toEqual([["review", HEAD_A], ["review", HEAD_B], ["publish", HEAD_B]]);
+  });
+
+  it("reviews and completes a new head again after the completion of the previous one", async () => {
+    const h = harness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    h.github.push(pr, HEAD_B);
+    await h.intake.pollOnce();
+    expect(h.events().map(e => [e.kind, e.head_sha])).toEqual([["publish", HEAD_A], ["review", HEAD_B]]);
+    h.github.review(pr, "henry-bot", "APPROVED");
+    await h.intake.pollOnce();
+    await h.intake.pollOnce();
+    expect(h.events().map(e => [e.kind, e.head_sha])).toEqual([["publish", HEAD_A], ["review", HEAD_B], ["publish", HEAD_B]]);
+    expect(h.events()[2].assignment.event_id).toBe(1);
+  });
+
+  it("does not hand a head over again that a handoff recorded without its head already covers", async () => {
+    const h = harness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    const file = h.intakeOptions.file;
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    for (const record of state.records) record.key = record.key.replace(/^(assignment:.*)@[0-9a-f]{40}$/, "$1");
+    writeFileSync(file, JSON.stringify(state));
+    await new GithubIntake(h.intakeOptions).pollOnce();
+    expect(h.events().map(e => e.kind)).toEqual(["publish"]);
+  });
+
+  it("completes a head approved by a person with write access without a review of its own, but not one approved by a reader", async () => {
+    const h = harness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    h.github.permissions.set("acme/app:bob", "write");
+    h.github.permissions.set("acme/app:carol", "read");
+    const approved = h.github.pr({ repo: "acme/app", number: 1, reviews: [{ user: "bob", commit: HEAD_A, state: "APPROVED" }] });
+    const read = h.github.pr({ repo: "acme/app", number: 2, reviews: [{ user: "carol", commit: HEAD_A, state: "APPROVED" }] });
+    h.github.assign(approved, "henry-bot", "alice");
+    h.github.assign(read, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "publish"], [2, "review"]]);
+  });
+
+  it("never reviews its own assigned pull request: one comment per head until a person approves it, then the completion", async () => {
+    const h = harness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    h.github.permissions.set("acme/app:bob", "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42, author: "henry-bot" });
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    await new GithubIntake(h.intakeOptions).pollOnce();
+    expect(h.events()).toHaveLength(0);
+    const waits = () => pr.comments.filter((c) => c.user === "henry-bot" && c.body.startsWith(`Head ${HEAD_A} of this pull request waits for a person's approval`));
+    expect(waits()).toHaveLength(1);
+    expect(waits()[0].body).toContain("— Henry");
+    h.github.review(pr, "bob", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events()).toEqual([expect.objectContaining({ kind: "publish", reason: "assignment_handoff" })]);
+  });
+
+  it("tells the pull request once, with the reason, when it does not take an assignment over", async () => {
+    const github = new FakeGitHub();
+    github.permissions.set("acme/app:alice", "write");
+    const pr = github.pr({ repo: "acme/app", number: 42 });
+    github.assign(pr, "henry-bot", "alice");
+    github.tick();
+    const h = harness({ assignmentHandoff: true }, { github });
+    await h.intake.pollOnce();
+    await h.intake.pollOnce();
+    await new GithubIntake(h.intakeOptions).pollOnce();
+    const told = pr.comments.filter((c) => c.user === "henry-bot");
+    expect(told).toHaveLength(1);
+    expect(told[0].body).toMatch(/^The assignment of this pull request \(event 1\) was not taken over: The assignment is from before assignment handoff activation/);
+    expect(told[0].body).toContain("assigns it again");
+    expect(h.queued).toHaveLength(0);
   });
 
   it("waits for an already active review before dispatching a later assignment", async () => {
@@ -1300,7 +1412,7 @@ describe("GitHub intake: assignment handoff", () => {
   it("does not deliver after assignment removal and treats reassignment as a new handoff", async () => {
     const h = harness({ assignmentHandoff: true });
     h.github.permissions.set("acme/app:alice", "write");
-    const pr = h.github.pr({ repo: "acme/app", number: 42 });
+    const pr = h.github.pr({ repo: "acme/app", number: 42, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
     h.github.assign(pr, "henry-bot", "alice");
     h.github.change(pr, p => { p.assignees = []; p.events.push({ event: "unassigned", assignee: "henry-bot", actor: "alice", at: h.github.tick() }); });
     await h.intake.pollOnce();
@@ -1568,12 +1680,12 @@ describe("GitHub intake: a review run that ends without a verdict is told on the
     expect(h.queued).toHaveLength(2);
   });
 
-  it("counts every pull request that needs recovery and tells only the ones whose review run ended", async () => {
+  it("counts every pull request that needs recovery and tells each once whose run ended", async () => {
     const h = noticeHarness({ assignmentHandoff: true });
     expect(h.intake.status().needsRecovery).toBe(0);
     h.github.permissions.set("acme/app:alice", "write");
     const reviewed = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
-    const assigned = h.github.pr({ repo: "acme/app", number: 8 });
+    const assigned = h.github.pr({ repo: "acme/app", number: 8, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
     h.github.assign(assigned, "henry-bot", "alice");
     await h.intake.pollOnce();
     expect(h.events().map((event) => [event.number, event.kind]).sort()).toEqual([[7, "review"], [8, "publish"]]);
@@ -1582,7 +1694,7 @@ describe("GitHub intake: a review run that ends without a verdict is told on the
 
     expect(h.intake.status()).toMatchObject({ state: "needs_recovery", needsRecovery: 2 });
     expect(notices(reviewed)).toHaveLength(1);
-    expect(notices(assigned)).toHaveLength(0);
+    expect(notices(assigned).map((c) => c.body)).toEqual([expect.stringMatching(new RegExp(`^The completion handed over by assignment for head ${HEAD_A} ended without a merge or a handover`))]);
 
     h.github.review(reviewed, "henry-bot", "APPROVED");
     await h.intake.pollOnce();

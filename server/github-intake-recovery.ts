@@ -175,6 +175,51 @@ export function recoveryNotice(head: string, persona: string, attempts: readonly
   ].join("\n");
 }
 
+/** First words of the one comment for an assignment the intake did not take
+ * over, so an earlier copy is found and never posted twice. */
+export const refusedLead = (eventId: number | string): string => `The assignment of this pull request (event ${eventId}) was not taken over`;
+
+/** The one comment for an assignment the intake refused, with the reason and
+ * what hands the pull request over. */
+export function refusedNotice(eventId: number | string, reason: string, persona: string): string {
+  return [
+    `${refusedLead(eventId)}: ${reason.replace(/\.$/, "")}.`,
+    "",
+    "To hand it over, a person with write access to this repository assigns it again.",
+    "",
+    `— ${persona}`,
+  ].join("\n");
+}
+
+export const completionLead = (head: string): string => `The completion handed over by assignment for head ${head} ended without a merge or a handover`;
+
+/** The one comment per head for a completion run that ended while the pull
+ * request stayed open and assigned. */
+export function completionNotice(head: string, persona: string, escalate?: string): string {
+  const responsible = escalate ? `@${escalate}, the person responsible for ${persona},` : `the person responsible for ${persona}`;
+  return [
+    `${completionLead(head)}, and the pull request is still assigned to ${persona}.`,
+    "",
+    `To hand it over again, remove the assignment and assign it again, or ask ${responsible} to look at the run.`,
+    "",
+    `— ${persona}`,
+  ].join("\n");
+}
+
+export const approvalLead = (head: string): string => `Head ${head} of this pull request waits for a person's approval`;
+
+/** The one comment per head for a pull request authored by the account and
+ * assigned to it: the account never approves its own change. */
+export function approvalNotice(head: string, persona: string): string {
+  return [
+    `${approvalLead(head)}: ${persona} authored it and never approves its own change.`,
+    "",
+    "Once a person with write access approves this head, the completion starts from the same assignment.",
+    "",
+    `— ${persona}`,
+  ].join("\n");
+}
+
 type ReviewRecord = { key: string; at: number; kind: string; outcome: string; repository: string; number: number; headSha?: string };
 
 /** A pull request's review records in ledger order, without the intake's escalation notices and the records of the account's own pull requests. */

@@ -50,6 +50,12 @@ describe("the Lazurio Steward team package", () => {
     expect(brief).toMatch(/outside this pull request's purpose becomes a GitHub issue .+; it never blocks the pull request/);
   });
 
+  it("ends every verdict with who takes the pull request through and never approves in a completion task", () => {
+    expect(brief).toContain("`Completion: @<each current assignee>`");
+    expect(brief).toContain("`No assignee: @<author>");
+    expect(brief).toContain("Never approve in a completion task");
+  });
+
   it("removes each pull request's worktree and local branch when the work ends, but never unpushed work", () => {
     expect(brief).toContain("git worktree remove --force");
     expect(brief).toContain("git worktree prune");
