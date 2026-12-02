@@ -1333,25 +1333,23 @@ describe("GitHub intake: assignment handoff", () => {
     expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "publish"], [2, "review"]]);
   });
 
-  it("never reviews its own assigned pull request: one comment per head until a person, not a bot, approves it, then the completion", async () => {
+  it("never completes its own assigned pull request, not even after an approval by an account of type User: one comment per head", async () => {
     const h = harness({ assignmentHandoff: true });
     h.github.permissions.set("acme/app:alice", "write");
-    h.github.permissions.set("acme/app:bob", "write");
-    h.github.permissions.set("acme/app:ci-bot[bot]", "write");
+    h.github.permissions.set("acme/app:steward", "write");
     const pr = h.github.pr({ repo: "acme/app", number: 42, author: "henry-bot" });
     h.github.assign(pr, "henry-bot", "alice");
     await h.intake.pollOnce();
     await new GithubIntake(h.intakeOptions).pollOnce();
-    expect(h.events()).toHaveLength(0);
-    const waits = () => pr.comments.filter((c) => c.user === "henry-bot" && c.body.startsWith(`Head ${HEAD_A} of this pull request waits for a person's approval`));
-    expect(waits()).toHaveLength(1);
-    expect(waits()[0].body).toContain("— Henry");
-    h.github.review(pr, "ci-bot[bot]", "APPROVED");
+    const told = (head: string) => pr.comments.filter((c) => c.user === "henry-bot" && c.body.startsWith(`Head ${head} of this pull request is not completed by its assignment`));
+    expect(told(HEAD_A)).toHaveLength(1);
+    expect(told(HEAD_A)[0].body).toContain("A person with write access reviews and merges it");
+    h.github.review(pr, "steward", "APPROVED");
+    await h.intake.pollOnce();
+    h.github.push(pr, HEAD_B);
     await h.intake.pollOnce();
     expect(h.events()).toHaveLength(0);
-    h.github.review(pr, "bob", "APPROVED");
-    await h.intake.pollOnce();
-    expect(h.events()).toEqual([expect.objectContaining({ kind: "publish", reason: "assignment_handoff" })]);
+    expect(told(HEAD_B)).toHaveLength(1);
   });
 
   it("keeps a request for changes on an earlier commit standing until its reviewer approves", async () => {
