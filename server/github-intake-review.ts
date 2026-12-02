@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import type { JsonValue } from "./schema.ts";
 
-export const login = z.object({ login: z.string(), id: z.number().int().positive().optional() });
+export const login = z.object({ login: z.string(), id: z.number().int().positive().optional(), type: z.string().optional() });
 export const reviewsSchema = z.array(z.object({
   user: login.nullable().optional(),
   commit_id: z.string().nullable().optional(),
@@ -101,25 +101,26 @@ function judgeVerdict(review: GithubReview, changedAt: number): HeadVerdict {
   return { state: review.state, submittedAt: review.submitted_at ?? "", current: Number.isFinite(submitted) && submitted > changedAt };
 }
 
-/** The verdicts on the head that decide whether an assigned pull request may
- * be completed: each reviewer's last verdict on this exact head, counted only
- * when submitted after the head last changed, from everyone but the author.
- * `approvers` are the users with a current APPROVED; `rejected` is true when
- * any current CHANGES_REQUESTED stands. The caller checks the approvers' live
- * rights. */
+/** The verdicts that decide whether an assigned pull request may be
+ * completed, from everyone but the author. A request for changes stands
+ * across commits until its reviewer approves or it is dismissed, so each
+ * reviewer's latest APPROVED or CHANGES_REQUESTED on any commit decides
+ * `rejected`. `approvers` are those with an APPROVED on this exact head,
+ * submitted after the head last changed. The caller checks who they are. */
 export async function headVerdicts(read: ReviewReads, head: string, author: string): Promise<{ approvers: GithubUser[]; rejected: boolean }> {
-  const reviews = await read.reviews();
-  const others = reviews.filter((review) => review.user && review.user.login.toLowerCase() !== author.toLowerCase());
-  const users = [...new Map(others.map((review) => [review.user!.login.toLowerCase(), review.user!])).values()];
-  const last = users.map((user) => lastVerdictOnHead(others, head, (candidate) => candidate?.login.toLowerCase() === user.login.toLowerCase()))
-    .filter((review): review is GithubReview => Boolean(review));
-  if (!last.length) return { approvers: [], rejected: false };
+  const byReviewer = new Map<string, GithubReview[]>();
+  for (const review of await read.reviews()) {
+    const key = review.user?.login.toLowerCase();
+    if (key && key !== author.toLowerCase()) byReviewer.set(key, [...(byReviewer.get(key) ?? []), review]);
+  }
+  const reviews = [...byReviewer.values()];
+  if (reviews.some((list) => list.filter((review) => ["APPROVED", "CHANGES_REQUESTED"].includes(review.state)).at(-1)?.state === "CHANGES_REQUESTED")) {
+    return { approvers: [], rejected: true };
+  }
+  const onHead = reviews.map((list) => lastVerdictOnHead(list, head, () => true)).filter((review): review is GithubReview => review?.state === "APPROVED");
+  if (!onHead.length) return { approvers: [], rejected: false };
   const changedAt = headChangedAt(await read.committerDate(), await read.events());
-  const current = last.filter((review) => judgeVerdict(review, changedAt).current);
-  return {
-    approvers: current.filter((review) => review.state === "APPROVED").map((review) => review.user!),
-    rejected: current.some((review) => review.state === "CHANGES_REQUESTED"),
-  };
+  return { approvers: onHead.filter((review) => judgeVerdict(review, changedAt).current).map((review) => review.user!), rejected: false };
 }
 
 /** A native run's status while it still holds the pull request. */

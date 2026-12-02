@@ -215,9 +215,13 @@ repository settings or credentials. The shipped team explains these bounds.
 
 A qualifying assignment hands over one head at a time, review first. The
 completion task goes out only when the current head has an independent
-approval: a current APPROVED (submitted after the head last changed) from
-this account, or from someone other than the author with live write,
-maintain or admin, and no current request for changes. Without one, the
+approval: a current APPROVED of this exact head (submitted after the head
+last changed) from this account, or from a person other than the author (a
+GitHub account of type User, never a bot; an unknown type fails closed) with
+live write, maintain or admin. A request for changes stands across commits
+until its reviewer approves or it is dismissed, so any reviewer's latest
+APPROVED or CHANGES_REQUESTED on any commit being a request for changes
+blocks the completion. Without one, the
 pull request gets the ordinary review of that head (`reason:
 "assignment_review"` when no request or earlier review asked for it), and
 after a positive verdict the completion follows from the same assignment
