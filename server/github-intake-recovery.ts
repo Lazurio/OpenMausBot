@@ -1,6 +1,7 @@
 // Lazurio MausBot GitHub intake: what follows a review run that ended without
 // a verdict. The intake (server/github-intake.ts) asks GitHub and delivers;
 // the contract is docs/lazurio-github-intake.md and server/github-intake.test.ts.
+import type { Notice } from "./github-intake-assignment.ts";
 import { ACTIVE_RUN, obligationOf } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
 
@@ -155,6 +156,11 @@ export function previousAttempt(attempt: number, runId: string | undefined, run:
 
 export const recoveryLead = (head: string): string => `The review run for head ${head} ended without a verdict`;
 
+/** The one comment per head for a review run that ended without a verdict. */
+export const endedReview = (repo: string, number: number, head: string, body: string): Notice => ({
+  key: `recovery-notice:${repo}#${number}@${head}`, lead: recoveryLead(head), body, what: "its review run ended without a verdict",
+});
+
 /** The one escalation comment per head: how many attempts ran and how each
  * ended, in fixed words only, the blocked comment that explains it, and whom
  * to ask. Its first words stay `recoveryLead`, so a comment posted by an
@@ -170,51 +176,6 @@ export function recoveryNotice(head: string, persona: string, attempts: readonly
     ...(earlier ? ["", `Earlier blocked comment on this head: ${earlier}`] : []),
     "",
     `To get a review, push a new head, or ask ${responsible} to start the review again.`,
-    "",
-    `— ${persona}`,
-  ].join("\n");
-}
-
-/** First words of the one comment for an assignment the intake did not take
- * over, so an earlier copy is found and never posted twice. */
-export const refusedLead = (eventId: number | string): string => `The assignment of this pull request (event ${eventId}) was not taken over`;
-
-/** The one comment for an assignment the intake refused, with the reason and
- * what hands the pull request over. */
-export function refusedNotice(eventId: number | string, reason: string, persona: string): string {
-  return [
-    `${refusedLead(eventId)}: ${reason.replace(/\.$/, "")}.`,
-    "",
-    "To hand it over, a person with write access to this repository assigns it again.",
-    "",
-    `— ${persona}`,
-  ].join("\n");
-}
-
-export const completionLead = (head: string): string => `The completion handed over by assignment for head ${head} ended without a merge or a handover`;
-
-/** The one comment per head for a completion run that ended while the pull
- * request stayed open and assigned. */
-export function completionNotice(head: string, persona: string, escalate?: string): string {
-  const responsible = escalate ? `@${escalate}, the person responsible for ${persona},` : `the person responsible for ${persona}`;
-  return [
-    `${completionLead(head)}, and the pull request is still assigned to ${persona}.`,
-    "",
-    `To hand it over again, remove the assignment and assign it again, or ask ${responsible} to look at the run.`,
-    "",
-    `— ${persona}`,
-  ].join("\n");
-}
-
-export const approvalLead = (head: string): string => `Head ${head} of this pull request waits for a person's approval`;
-
-/** The one comment per head for a pull request authored by the account and
- * assigned to it: the account never approves its own change. */
-export function approvalNotice(head: string, persona: string): string {
-  return [
-    `${approvalLead(head)}: ${persona} authored it and never approves its own change.`,
-    "",
-    "Once a person with write access approves this head, the completion starts from the same assignment.",
     "",
     `— ${persona}`,
   ].join("\n");
