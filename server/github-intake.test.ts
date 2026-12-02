@@ -418,6 +418,7 @@ function harness(overrides: Partial<GithubIntakeConfig> & { assignmentHandoff?: 
     log: (line) => logs.push(line),
     now: () => github.now,
     random: () => 0.5,
+    sleep: async () => {},
   };
   const intake = new GithubIntake(intakeOptions);
   return {

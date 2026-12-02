@@ -68,7 +68,10 @@ process.exit(1);
 `;
 
 /** This host's environment without its own intake settings (an owner filter would hide the fixture's pull request). */
-const isolated = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OMB_GITHUB_INTAKE")));
+const isolated = (): NodeJS.ProcessEnv => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OMB_GITHUB_INTAKE"))),
+  OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS: "0",
+});
 
 describe.skipIf(process.platform === "win32")("a server started with OMB_GITHUB_INTAKE", () => {
   const dir = mkdtempSync(join(tmpdir(), "omb-github-intake-e2e-"));
