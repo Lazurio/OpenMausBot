@@ -25,6 +25,7 @@ the server behaves exactly as upstream OpenMausBot.
 | `OMB_GITHUB_INTAKE_OWNERS` | Comma-separated owner logins. Only their repositories count, for every trigger. Unset: any owner. |
 | `OMB_GITHUB_INTAKE_EXCLUDE` | Comma-separated `owner/repo` patterns (`*` matches anything) left out of the `organization` scope, e.g. `acme/infra,acme/productionspace-*`. |
 | `OMB_GITHUB_INTAKE_INTERVAL_SECONDS` | Poll interval, default 90, bounded to 30–3600. |
+| `OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS` | Pause between two GitHub searches of one poll, default 10, bounded to 0–60; see Polling. |
 | `OMB_GITHUB_INTAKE_ASSIGNMENTS` | `1` enables assignment handoff as the scoped completion/merge mandate. Off by default for an explicit migration; only assignments after first activation qualify. |
 | `OMB_GITHUB_INTAKE_DEPLOYMENTS` | Comma-separated exact `owner/repo` list whose workflow runs waiting for a deployment approval the intake reads; see Deployment approvals. Unset: none. |
 | `OMB_GITHUB_INTAKE_GH` | The `gh` executable; default `gh` on `PATH`. |
@@ -509,7 +510,16 @@ poll waits for it, like any other refused call. An assignment handoff that ends 
   every `OMB_GITHUB_INTAKE_RESETTLE_MINUTES` regardless. The records stay the
   ledger, so judging again never hands anything over twice.
 - One poll at a time, every interval, spread by a random ±20 % so two
-  intakes under one account do not ask in the same second.
+  intakes under one account do not ask in the same second. The interval
+  runs from the end of a poll.
+- The searches of one poll (every page of every query) run at least
+  `OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS` apart, measured from the end of
+  the previous search, plus up to 20 %. GitHub refused full-page searches
+  run back to back with a secondary rate limit after about 15 s and let
+  them through 10 s apart (measured on 2026-12-02; GitHub does not publish
+  this limit). An idle poll with three single-page searches therefore takes
+  about 20–25 s, and each further page or `organization` owner adds 10–12 s.
+  Waiting deployments are read beside the searches, not after them.
 - Every `gh api` call asks for the response headers (`--include`). When
   GitHub refuses a call with a rate limit and states how long to wait
   (`retry-after`, or `x-ratelimit-reset` with `x-ratelimit-remaining: 0`,

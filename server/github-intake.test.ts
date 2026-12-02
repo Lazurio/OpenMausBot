@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { classify, GhError, ghText, longestRefusal, spawnGh, splitIncluded, type GhResult } from "./github-intake-gh.ts";
-import { PACE_CAP_MS, PACE_MIN_REFUSAL_MS, PACE_SPREAD, pollDelayMs } from "./github-intake-pace.ts";
+import { PACE_CAP_MS, PACE_MIN_REFUSAL_MS, PACE_SEARCH_GAP_SPREAD, PACE_SPREAD, pollDelayMs, spacedSearches } from "./github-intake-pace.ts";
 import { loggedEnvironment } from "./github-intake-deployments.ts";
 import {
   GithubIntake,
@@ -1036,6 +1036,94 @@ describe("GitHub intake: polling", () => {
       await vi.advanceTimersByTimeAsync(90_000);
       expect(polls()).toBe(3);
       h.intake.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS, bounded to 0–60, default 10", () => {
+    const on = { OMB_GITHUB_INTAKE: "1", OMB_GITHUB_INTAKE_BOT: "Henry" };
+    expect(githubIntakeConfigFromEnv(on)).not.toHaveProperty("searchGapSeconds");
+    expect(githubIntakeConfigFromEnv({ ...on, OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS: "0" })).toMatchObject({ searchGapSeconds: 0 });
+    expect(githubIntakeConfigFromEnv({ ...on, OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS: "600" })).toMatchObject({ searchGapSeconds: 60 });
+    expect(() => githubIntakeConfigFromEnv({ ...on, OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS: "ten" })).toThrow(/OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS must be a whole number of seconds/);
+  });
+
+  it("spaces every search of a poll, page by page and query by query, and nothing else", async () => {
+    const h = harness();
+    for (let i = 0; i < 100; i++) h.github.pr({ repo: "acme/app", number: 100 + i, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
+    const searches: Array<{ at: number; query: string; page: string }> = [];
+    const sleeps: number[] = [];
+    const intake = new GithubIntake({
+      ...h.intakeOptions,
+      gh: async (args) => {
+        const url = new URL(args.at(-1)!, "https://api.github.test/");
+        if (url.pathname === "/search/issues") searches.push({ at: h.github.now, query: url.searchParams.get("q")!.split(" ").at(-1)!, page: url.searchParams.get("page")! });
+        return h.github.gh(args);
+      },
+      sleep: async (ms) => { sleeps.push(ms); h.github.advance(ms); },
+    });
+    const started = h.github.now;
+    await intake.pollOnce();
+    expect(searches.map((search) => `${search.query} p${search.page}`)).toEqual(["review-requested:henry-bot p1", "reviewed-by:henry-bot p1", "reviewed-by:henry-bot p2", "assignee:henry-bot p1"]);
+    // 10 s plus half of the spread at the harness's random, from the end of the previous search; the first search does not wait.
+    expect(searches.map((search) => search.at - started)).toEqual([0, 11_000, 22_000, 33_000]);
+    expect(sleeps).toEqual([11_000, 11_000, 11_000]);
+    expect(intake.status()).toMatchObject({ state: "ok", nextPollInMs: 90_000 });
+  });
+
+  it("starts a search the gap after the previous one ended, within the spread, and a gap of 0 never waits", async () => {
+    for (const [gap, random, expected] of [[10_000, 0, 10_000], [10_000, 0.999_999, 12_000], [0, 0.5, null]] as const) {
+      let now = 0;
+      const slept: number[] = [];
+      const spaced = spacedSearches(gap, { now: () => now, sleep: async (ms) => { slept.push(ms); now += ms; }, random: () => random });
+      const starts: number[] = [];
+      for (let i = 0; i < 3; i++) await spaced(async () => { starts.push(now); now += 4_000; });
+      expect(starts[0]).toBe(0);
+      if (expected === null) {
+        expect(slept).toEqual([]);
+        continue;
+      }
+      expect(slept).toEqual([expected, expected]);
+      expect(starts[1] - (starts[0] + 4_000)).toBeGreaterThanOrEqual(gap);
+      expect(starts[2] - (starts[1] + 4_000)).toBeLessThanOrEqual(gap * (1 + PACE_SEARCH_GAP_SPREAD));
+    }
+  });
+
+  it("hands a waiting deployment over while the searches still pause, not after them", async () => {
+    const h = harness({ deployments: ["acme/fork"] });
+    h.github.deployments.push({ repo: "acme/fork", runId: 9001, head: HEAD_B, environment: { id: 77, name: "release" }, canApprove: true, startedBy: "release-app", waiting: true, pulls: [84] });
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => { release = resolve; });
+    const intake = new GithubIntake({ ...h.intakeOptions, sleep: () => paused });
+    const poll = intake.pollOnce();
+    await vi.waitFor(() => expect(h.events().map((event) => event.kind)).toEqual(["deployment"]));
+    expect(h.github.calls.filter((call) => call.startsWith("search/issues"))).toHaveLength(1);
+    release();
+    await expect(poll).resolves.toMatchObject({ state: "ok", delivered: 1 });
+    expect(h.github.calls.filter((call) => call.startsWith("search/issues"))).toHaveLength(3);
+  });
+
+  it("a poll that pauses between its searches keeps the interval after it and answers its status meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness();
+      const intake = new GithubIntake({ ...h.intakeOptions, sleep: undefined });
+      const polls = () => h.github.calls.filter((call) => call === "user").length;
+      const searches = () => h.github.calls.filter((call) => call.startsWith("search/issues")).length;
+      intake.start(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([polls(), searches()]).toEqual([1, 1]);
+      expect(intake.status()).toMatchObject({ state: "starting", nextPollInMs: 90_000, lastPollAt: h.github.now });
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect([polls(), searches()]).toEqual([1, 3]);
+      expect(intake.status()).toMatchObject({ state: "ok", nextPollInMs: 90_000 });
+      // The interval runs from the end of the poll, 22 s after it started.
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(polls()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(polls()).toBe(2);
+      intake.stop();
     } finally {
       vi.useRealTimers();
     }
