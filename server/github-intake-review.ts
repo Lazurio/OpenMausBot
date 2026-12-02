@@ -101,6 +101,27 @@ function judgeVerdict(review: GithubReview, changedAt: number): HeadVerdict {
   return { state: review.state, submittedAt: review.submitted_at ?? "", current: Number.isFinite(submitted) && submitted > changedAt };
 }
 
+/** The verdicts on the head that decide whether an assigned pull request may
+ * be completed: each reviewer's last verdict on this exact head, counted only
+ * when submitted after the head last changed, from everyone but the author.
+ * `approvers` are the users with a current APPROVED; `rejected` is true when
+ * any current CHANGES_REQUESTED stands. The caller checks the approvers' live
+ * rights. */
+export async function headVerdicts(read: ReviewReads, head: string, author: string): Promise<{ approvers: GithubUser[]; rejected: boolean }> {
+  const reviews = await read.reviews();
+  const others = reviews.filter((review) => review.user && review.user.login.toLowerCase() !== author.toLowerCase());
+  const users = [...new Map(others.map((review) => [review.user!.login.toLowerCase(), review.user!])).values()];
+  const last = users.map((user) => lastVerdictOnHead(others, head, (candidate) => candidate?.login.toLowerCase() === user.login.toLowerCase()))
+    .filter((review): review is GithubReview => Boolean(review));
+  if (!last.length) return { approvers: [], rejected: false };
+  const changedAt = headChangedAt(await read.committerDate(), await read.events());
+  const current = last.filter((review) => judgeVerdict(review, changedAt).current);
+  return {
+    approvers: current.filter((review) => review.state === "APPROVED").map((review) => review.user!),
+    rejected: current.some((review) => review.state === "CHANGES_REQUESTED"),
+  };
+}
+
 /** A native run's status while it still holds the pull request. */
 export const ACTIVE_RUN: readonly string[] = ["queued", "running", "waiting"];
 
@@ -174,7 +195,8 @@ export async function reviewPlan<T extends DeliveryRecord>(read: ReviewReads, in
     (obligationOf(entry.key) === key || !request ||
       (entry.key === headKey && entry.obligation === undefined && entry.at >= request.at + LEGACY_COVER_MARGIN_MS)));
   const reason = verdict?.current ? "review_rerequested"
-    : input.roles.has("requested") ? "review_requested" : input.roles.has("reviewed") ? "reviewed_before" : "organization_scope";
+    : input.roles.has("requested") ? "review_requested" : input.roles.has("reviewed") ? "reviewed_before"
+      : input.roles.has("assignment_review") ? "assignment_review" : "organization_scope";
   const delivery: ReviewDelivery = {
     key, reason, requester: request?.requester || input.author,
     record: request ? { obligation: "request", requestEventId: request.eventId } : { obligation: "head" },

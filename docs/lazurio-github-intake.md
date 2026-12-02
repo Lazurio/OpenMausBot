@@ -204,13 +204,39 @@ takes 1.1.2 through the same explicitly authorized update of its
 shared-instruction block; its next real review on GitHub shows whether the team
 follows it.
 
+Steward team **1.1.3** ends every review with one line naming who takes the
+pull request through (`Completion: @…`), or tells the author that no
+assignee means nobody merges it, and never approves in a completion task. An
+existing team takes it through the same explicitly authorized update of its
+shared-instruction block.
+
 An assignment is not authority for separate releases, infrastructure applies,
 repository settings or credentials. The shipped team explains these bounds.
 
-A PR with a qualifying assignment gets one completion task rather than a
-concurrent review task. The same assignment is not automatically replayed:
-if its native run ends while the PR remains open and assigned, the status
-shows `needs_recovery`. Check native workers and the actual PR before a new
+A qualifying assignment hands over one head at a time, review first. The
+completion task goes out only when the current head has an independent
+approval: a current APPROVED (submitted after the head last changed) from
+this account, or from someone other than the author with live write,
+maintain or admin, and no current request for changes. Without one, the
+pull request gets the ordinary review of that head (`reason:
+"assignment_review"` when no request or earlier review asked for it), and
+after a positive verdict the completion follows from the same assignment
+event. After a request for changes nothing is handed over until a new head.
+A new head after a completion means a review of that head and then its own
+completion; the handoff is keyed by the assignment event and the head, and a
+handoff recorded by its event alone covers the head it names. The account's
+own pull request is never reviewed by it: assigned to it, it waits for a
+person's approval of the head, and the pull request is told so once per
+head. A completion task never approves.
+
+The same assignment and head are not automatically replayed: if the native
+run ends while the PR remains open and assigned, the status shows
+`needs_recovery` and the pull request gets one comment for that head that
+says so and how to hand it over again. An assignment the intake refuses (no
+verifiable event, older than activation, self-assigned, or from someone
+without live write) gets one comment per assignment event with the reason.
+Both comments go only to an open, ready pull request on which the account
+is still an assignee. Check native workers and the actual PR before a new
 handoff. In-flight delegated work must not be duplicated.
 
 **Legacy publication comments** remain compatible. This path fires once per
@@ -347,7 +373,8 @@ block:
 ```
 
 `reason` is `review_requested`, `review_rerequested`, `reviewed_before`,
-`organization_scope`, `publish_instruction` or `assignment_handoff`. A review
+`assignment_review`, `organization_scope`, `publish_instruction` or
+`assignment_handoff`. A review
 that answers an explicit request carries
 `request: {event_id, requester, created_at}`, and one on a head where the
 account has a verdict carries
@@ -500,7 +527,7 @@ closed, as on a long assignment history) and the pull request stays
 permission) changes nothing else: the pull request stays `needs_recovery`,
 the other pull requests are handled as before, and a later poll posts the
 comment. A rate limit there also makes the poll `rate_limited` and the next
-poll waits for it, like any other refused call. An assignment handoff that ends without a result gets no comment.
+poll waits for it, like any other refused call. An assignment handoff that ends without a result gets its own comment (see Assignment handoff).
 
 ## Polling, limits and state
 
