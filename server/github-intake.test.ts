@@ -1320,17 +1320,17 @@ describe("GitHub intake: assignment handoff", () => {
     expect(h.events().map(e => e.kind)).toEqual(["publish"]);
   });
 
-  it("completes a head approved by a person with write access without a review of its own, but not one approved by a reader", async () => {
+  it("completes a head another live writer approved, automation account of type User included, but not one approved by a reader or a bot", async () => {
     const h = harness({ assignmentHandoff: true });
-    h.github.permissions.set("acme/app:alice", "write");
-    h.github.permissions.set("acme/app:bob", "write");
+    for (const user of ["alice", "bob", "steward", "ci-bot[bot]"]) h.github.permissions.set(`acme/app:${user}`, "write");
     h.github.permissions.set("acme/app:carol", "read");
-    const approved = h.github.pr({ repo: "acme/app", number: 1, reviews: [{ user: "bob", commit: HEAD_A, state: "APPROVED" }] });
-    const read = h.github.pr({ repo: "acme/app", number: 2, reviews: [{ user: "carol", commit: HEAD_A, state: "APPROVED" }] });
-    h.github.assign(approved, "henry-bot", "alice");
-    h.github.assign(read, "henry-bot", "alice");
+    const approvals = ["bob", "steward", "carol", "ci-bot[bot]"];
+    for (const [i, user] of approvals.entries()) {
+      const pr = h.github.pr({ repo: "acme/app", number: i + 1, reviews: [{ user, commit: HEAD_A, state: "APPROVED" }] });
+      h.github.assign(pr, "henry-bot", "alice");
+    }
     await h.intake.pollOnce();
-    expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "publish"], [2, "review"]]);
+    expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "publish"], [2, "publish"], [3, "review"], [4, "review"]]);
   });
 
   it("never completes its own assigned pull request, not even after an approval by an account of type User: one comment per head", async () => {
