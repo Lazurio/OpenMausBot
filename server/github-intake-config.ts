@@ -27,20 +27,23 @@ export interface GithubIntakeConfig {
   runMaxMinutes?: number;
   /** Minutes after which a pull request whose `updated_at` did not change is judged again (OMB_GITHUB_INTAKE_RESETTLE_MINUTES). */
   resettleMinutes?: number;
+  /** Seconds between two GitHub searches of one poll (OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS); absent means `INTAKE_DEFAULTS`. */
+  searchGapSeconds?: number;
   /** The GitHub login an escalation comment mentions (OMB_GITHUB_INTAKE_ESCALATE). */
   escalate?: string;
   /** The persona's name the intake's own comments name and sign with (OMB_GITHUB_INTAKE_PERSONA); absent means the target bot's name. */
   persona?: string;
 }
 
-type Bounded = "intervalSeconds" | "reviewAttempts" | "runIdleMinutes" | "runMaxMinutes" | "resettleMinutes";
-export const INTAKE_DEFAULTS: Record<Bounded, number> = { intervalSeconds: 90, reviewAttempts: 3, runIdleMinutes: 45, runMaxMinutes: 480, resettleMinutes: 30 };
+type Bounded = "intervalSeconds" | "reviewAttempts" | "runIdleMinutes" | "runMaxMinutes" | "resettleMinutes" | "searchGapSeconds";
+export const INTAKE_DEFAULTS: Record<Bounded, number> = { intervalSeconds: 90, reviewAttempts: 3, runIdleMinutes: 45, runMaxMinutes: 480, resettleMinutes: 30, searchGapSeconds: 10 };
 const BOUNDED: Record<Bounded, { variable: string; min: number; max: number }> = {
   intervalSeconds: { variable: "OMB_GITHUB_INTAKE_INTERVAL_SECONDS", min: 30, max: 3_600 },
   reviewAttempts: { variable: "OMB_GITHUB_INTAKE_REVIEW_ATTEMPTS", min: 1, max: 5 },
   runIdleMinutes: { variable: "OMB_GITHUB_INTAKE_RUN_IDLE_MINUTES", min: 15, max: 240 },
   runMaxMinutes: { variable: "OMB_GITHUB_INTAKE_RUN_MAX_MINUTES", min: 60, max: 1_440 },
   resettleMinutes: { variable: "OMB_GITHUB_INTAKE_RESETTLE_MINUTES", min: 5, max: 1_440 },
+  searchGapSeconds: { variable: "OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS", min: 0, max: 60 },
 };
 
 const OWNER = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
@@ -60,7 +63,7 @@ function bounded(env: NodeJS.ProcessEnv, field: Bounded): number | undefined {
   const { variable, min, max } = BOUNDED[field];
   const raw = (env[variable] ?? "").trim();
   if (!raw) return undefined;
-  if (!/^\d+$/.test(raw)) throw new Error(`${variable} must be a whole number${field === "intervalSeconds" ? " of seconds" : ""}, got "${raw}"`);
+  if (!/^\d+$/.test(raw)) throw new Error(`${variable} must be a whole number${field.endsWith("Seconds") ? " of seconds" : ""}, got "${raw}"`);
   return Math.min(max, Math.max(min, Number(raw)));
 }
 
@@ -92,7 +95,7 @@ export function githubIntakeConfigFromEnv(env: NodeJS.ProcessEnv = process.env):
   if (escalate && !OWNER.test(escalate.toLowerCase())) throw new Error(`OMB_GITHUB_INTAKE_ESCALATE: "${escalate}" is not a GitHub login`);
   const persona = (env.OMB_GITHUB_INTAKE_PERSONA ?? "").trim();
   if (persona && !PERSONA.test(persona)) throw new Error(`OMB_GITHUB_INTAKE_PERSONA must be a name of at most 60 characters on one line, got "${persona}"`);
-  const limits = Object.fromEntries((["reviewAttempts", "runIdleMinutes", "runMaxMinutes", "resettleMinutes"] as const)
+  const limits = Object.fromEntries((["reviewAttempts", "runIdleMinutes", "runMaxMinutes", "resettleMinutes", "searchGapSeconds"] as const)
     .flatMap((field) => { const value = bounded(env, field); return value === undefined ? [] : [[field, value]]; }));
   return {
     bot, scope, owners, exclude, intervalMs: seconds * 1_000, ...limits, ...(escalate ? { escalate } : {}), ...(persona ? { persona } : {}),

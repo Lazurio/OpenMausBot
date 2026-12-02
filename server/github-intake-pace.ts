@@ -38,3 +38,22 @@ export function refusalLine(limit: RateLimit, waitMs: number): string {
   const reset = limit.reset === undefined ? "-" : new Date(limit.reset * 1_000).toISOString();
   return `${value(limit.call)} http=${value(limit.status)} retry-after=${value(limit.retryAfter)} resource=${value(limit.resource)} remaining=${value(limit.remaining)} reset=${reset} wait=${Math.round(waitMs / 1_000)}s`;
 }
+
+/** GitHub refused `search/issues` with a secondary rate limit after about 15 s of
+ * full-page searches in a row, and let the same searches through 10 s apart
+ * (measured 2026-12-02; the limits are not published). */
+export const PACE_SEARCH_GAP_SPREAD = 0.2;
+
+/** The searches of one poll, each started at least `gapMs` (plus up to 20 % spread) after the previous one ended. */
+export function spacedSearches(gapMs: number, clock: { now: () => number; sleep: (ms: number) => Promise<void>; random: () => number }) {
+  let endedAt = Number.NEGATIVE_INFINITY;
+  return async <T>(search: () => Promise<T>): Promise<T> => {
+    const wait = endedAt + gapMs * (1 + PACE_SEARCH_GAP_SPREAD * clock.random()) - clock.now();
+    if (wait > 0) await clock.sleep(Math.round(wait));
+    try {
+      return await search();
+    } finally {
+      endedAt = clock.now();
+    }
+  };
+}

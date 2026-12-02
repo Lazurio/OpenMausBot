@@ -18,7 +18,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { ghFailure, GhError, ghText, longestRefusal, statedWaitMs, type GhRunner, type RateLimit } from "./github-intake-gh.ts";
-import { pollDelayMs, refusalLine } from "./github-intake-pace.ts";
+import { pollDelayMs, refusalLine, spacedSearches } from "./github-intake-pace.ts";
 import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./github-intake-config.ts";
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
@@ -214,8 +214,9 @@ export interface GithubIntakeOptions {
   progressAt?: ProgressAt;
   /** Whether work a run's conversation handed out is still live: until it ends, the run holds its pull request. */
   workLive?: WorkLive;
-  /** A number in [0, 1) that spreads every wait between polls. */
+  /** A number in [0, 1) that spreads every wait, and the sleep a poll waits between its searches with. */
   random?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 type Role = "requested" | "reviewed" | "organization" | "assigned";
@@ -243,7 +244,6 @@ export class GithubIntake {
   private readonly log: (line: string) => void;
   private readonly guard: <T>(work: () => T) => T;
   private readonly excluded: RegExp[];
-  private readonly concurrency: number;
   private state: IntakeState;
   private accountId?: number;
   private running: Promise<PollSummary> | null = null;
@@ -279,7 +279,6 @@ export class GithubIntake {
     this.log = options.log ?? ((line) => console.log(line));
     this.guard = options.guard ?? ((work) => work());
     this.excluded = this.config.exclude.map(repoPatternRegex);
-    this.concurrency = Math.max(1, options.concurrency ?? GH_CONCURRENCY);
     this.startedAt = this.now();
     this.state = this.load();
     if (this.config.assignmentHandoff && this.state.assignmentActivatedAt === undefined) {
@@ -393,14 +392,15 @@ export class GithubIntake {
     if ("problem" in bot) return finish("no_target", bot.problem);
     this.current.bot = { id: bot.id, name: bot.name };
 
-    // A failed pull request search still lets the deployments be read; it fails the poll afterwards.
+    // The deployments are read beside the pull request searches, not after their pauses; a failed search fails the poll afterwards.
     const errors: unknown[] = [];
+    const deferred: Deferred[] = [];
+    const approving = this.config.deployments?.length ? this.approvals(account, bot, summary, deferred, errors).catch((error: unknown) => { errors.push(error); }) : undefined;
     const candidates = await this.candidates(account).catch((error: unknown) => { errors.push(error); return null; });
     summary.candidates = candidates?.length ?? 0;
 
-    const deferred: Deferred[] = [];
     const settled = new Map<string, string>();
-    await Promise.all((candidates ?? []).map(async (candidate) => {
+    await Promise.all([approving, ...(candidates ?? []).map(async (candidate) => {
       const signature = `${DECISIONS}|${candidate.updatedAt}|${[...candidate.roles].sort().join(",")}|`;
       const key = repoKey(candidate.repo, candidate.number);
       const prior = this.state.settled[key];
@@ -415,8 +415,7 @@ export class GithubIntake {
       } catch (error) {
         errors.push(error);
       }
-    }));
-    if (this.config.deployments?.length) await this.approvals(account, bot, summary, deferred, errors).catch((error: unknown) => { errors.push(error); });
+    })]);
 
     // Keep only the pull requests this poll still saw: closed ones drop out.
     if (candidates) this.state.settled = Object.fromEntries(settled);
@@ -458,6 +457,7 @@ export class GithubIntake {
   // ── finding candidates ─────────────────────────────────────────────────
 
   private async candidates(account: string): Promise<Candidate[]> {
+    const spaced = spacedSearches((this.config.searchGapSeconds ?? INTAKE_DEFAULTS.searchGapSeconds) * 1_000, { now: this.now, sleep: this.options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))), random: this.options.random ?? Math.random });
     const found = new Map<string, Candidate>();
     const add = (items: z.output<typeof searchSchema>["items"], role: Role, allow?: (repo: string) => boolean) => {
       for (const item of items) {
@@ -473,9 +473,9 @@ export class GithubIntake {
       }
     };
 
-    add(await this.search(`is:pr is:open archived:false review-requested:${account}`), "requested");
-    add(await this.search(`is:pr is:open archived:false draft:false reviewed-by:${account}`), "reviewed");
-    add(await this.search(`is:pr is:open archived:false assignee:${account}`), "assigned");
+    add(await this.search(`is:pr is:open archived:false review-requested:${account}`, spaced), "requested");
+    add(await this.search(`is:pr is:open archived:false draft:false reviewed-by:${account}`, spaced), "reviewed");
+    add(await this.search(`is:pr is:open archived:false assignee:${account}`, spaced), "assigned");
 
     if (this.config.scope === "organization") {
       const pushable = new Map<string, { owner: string; type: string }>();
@@ -487,7 +487,7 @@ export class GithubIntake {
       const owners = new Map<string, string>();
       for (const { owner, type } of pushable.values()) owners.set(owner.toLowerCase(), `${type === "Organization" ? "org" : "user"}:${owner}`);
       for (const qualifier of owners.values()) {
-        add(await this.search(`is:pr is:open archived:false draft:false ${qualifier}`), "organization", (repo) => pushable.has(repo.toLowerCase()));
+        add(await this.search(`is:pr is:open archived:false draft:false ${qualifier}`, spaced), "organization", (repo) => pushable.has(repo.toLowerCase()));
       }
     }
     return [...found.values()];
@@ -502,10 +502,10 @@ export class GithubIntake {
     return this.excluded.some((pattern) => pattern.test(repo));
   }
 
-  private async search(query: string): Promise<z.output<typeof searchSchema>["items"]> {
+  private async search(query: string, spaced: ReturnType<typeof spacedSearches>): Promise<z.output<typeof searchSchema>["items"]> {
     const items: z.output<typeof searchSchema>["items"] = [];
     for (let page = 1; page <= SEARCH_PAGES; page++) {
-      const result = await this.api(`search/issues?q=${encodeURIComponent(query)}&per_page=100&page=${page}`, searchSchema);
+      const result = await spaced(() => this.api(`search/issues?q=${encodeURIComponent(query)}&per_page=100&page=${page}`, searchSchema));
       items.push(...result.items);
       if (result.items.length < 100) break;
     }
@@ -1028,7 +1028,7 @@ export class GithubIntake {
   }
 
   private async limited<T>(work: () => Promise<T>): Promise<T> {
-    while (this.active >= this.concurrency) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    while (this.active >= Math.max(1, this.options.concurrency ?? GH_CONCURRENCY)) await new Promise<void>((resolve) => this.waiting.push(resolve));
     this.active++;
     try {
       return await work();
