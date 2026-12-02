@@ -23,8 +23,9 @@ import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./gi
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
 import { INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
-import { afterStop, answeredKey, approvalLead, approvalNotice, attemptCategories, completionLead, completionNotice, headSince, notesFloorOf, oldestOwed, previousAttempt, recoveryLead, recoveryNotice, refusedLead, refusedNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
-import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, headVerdicts, login, reviewPlan, reviewsSchema, type ReviewDelivery } from "./github-intake-review.ts";
+import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, recoveryLead, recoveryNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
+import { assignmentFacts, assignmentRefusal, latestAssignment, awaitedApproval, endedCompletion, handoffOf, independentlyApproved, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
+import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, login, reviewPlan, reviewsSchema, type ReviewDelivery, type ReviewReads } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
 import type { WebhookEvent, WebhookManager, WebhookReceiveResult, WebhookTrigger } from "./webhooks.ts";
 
@@ -546,13 +547,9 @@ export class GithubIntake {
           this.log(`[github-intake] ${repo}#${number} at ${head.slice(0, 12)} is this account's own pull request: it needs human approval`);
         }
       } else if (!pr.draft) {
-        let read: Promise<z.output<typeof reviewsSchema>> | undefined;
-        const reviews = () => (read ??= this.pages(`repos/${repo}/pulls/${number}/reviews`, reviewsSchema));
-        const plan = await reviewPlan({
-          reviews,
-          events: () => this.pages(`repos/${repo}/issues/${number}/events`, eventsSchema),
-          committerDate: async () => (await this.api(`repos/${repo}/commits/${head}`, commitSchema)).commit.committer?.date,
-        }, { repository: repo, number, head, author, roles, records: this.state.records,
+        const reads = this.headReads(repo, number, head);
+        const reviews = reads.reviews;
+        const plan = await reviewPlan(reads, { repository: repo, number, head, author, roles, records: this.state.records,
           account: { login: account, id: this.accountId }, requestedReviewers: pr.requested_reviewers ?? [],
         });
         if (plan.action === "answered") {
@@ -627,7 +624,7 @@ export class GithubIntake {
     }
     const categories = attemptCategories(attempt, Boolean(blocked), (n) => this.latestRecord(attemptKey(delivery.key, n)), this.options.runState);
     this.recovery(record, work.deferred, `Native review run ${receipt?.status ?? "unavailable"} (${categories.at(-1)}) after ${attempt} of ${attempts} attempts; no current-head GitHub verdict. Inspect worker/delegation receipts before recovering this review.`, attempt);
-    await this.tellRecovery(repo, number, head, account, recoveryNotice(head, this.config.persona ?? bot.name.trim(), categories, { escalate: this.config.escalate, blocked, earlierBlocked: notes.earlierBlocked }));
+    await this.tellOnce(repo, number, head, account, "review", endedReview(repo, number, head, recoveryNotice(head, this.config.persona ?? bot.name.trim(), categories, { escalate: this.config.escalate, blocked, earlierBlocked: notes.earlierBlocked })));
     return true;
   }
 
@@ -686,78 +683,44 @@ export class GithubIntake {
   }
 
   /** Assignment itself is the scoped handoff; only new, attributable events
-   * qualify. A head without an independent approval gets its review first
-   * ("review"); the completion follows from the same assignment once the
-   * head is approved. A refused assignment returns null after one comment. */
+   * qualify. An unapproved head gets its review first ("review"). */
   private async assignment(
     repo: string, number: number, pr: z.output<typeof pullSchema>, account: string,
     bot: { id: string; name: string }, summary: PollSummary, deferred: Deferred[],
   ): Promise<boolean | null | "review"> {
     const events = await this.pages(`repos/${repo}/issues/${number}/events`, eventsSchema, true);
-    const event = events.filter((entry) => ["assigned", "unassigned"].includes(entry.event) &&
-      sameLogin(entry.assignee?.login, account)).at(-1);
+    const event = latestAssignment(events, account);
     const eventKey = `assignment:${repo}#${number}:${event?.id ?? "unverified"}`;
-    const head = pr.head.sha;
-    // REST issue events use assigner for the initiator; actor may be the recipient.
-    const requester = event?.assigner?.login ?? "";
+    const [head, requester] = [pr.head.sha, event?.assigner?.login ?? ""];
     const base = { key: eventKey, kind: "publish" as const, repository: repo, number, headSha: head, requester };
     const persona = this.config.persona ?? bot.name.trim();
-    let refusal: string | undefined;
-    if (!event?.id || event.event !== "assigned" || !event.assigner?.id || event.assignee?.id !== this.accountId ||
-      !(pr.assignees ?? []).some((user) => sameLogin(user.login, account) && user.id === this.accountId)) {
-      refusal = "The current assignment has no verifiable GitHub event and immutable actor/recipient identities";
-    } else if (!(Date.parse(event.created_at) > (this.state.assignmentActivatedAt ?? this.now()))) {
-      refusal = "The assignment is from before assignment handoff activation; reassign to explicitly hand it over";
-    } else if (event.assigner.id === this.accountId || sameLogin(requester, account)) {
-      refusal = "Self-assignment does not create a publication mandate";
-    } else if (!await this.canWrite(repo, requester, event.assigner.id)) {
-      refusal = "The assignment actor no longer has the verified write, maintain or admin role";
-    }
+    const canWrite = (user: string, id?: number) => this.canWrite(repo, user, id);
+    const refusal = await assignmentRefusal({ event, assignees: pr.assignees ?? [], account, accountId: this.accountId, activatedAt: this.state.assignmentActivatedAt ?? this.now(), canWrite });
     if (refusal) {
       this.recordOnce({ ...base, outcome: "ignored", reason: refusal });
-      const id = event?.id ?? "unverified";
-      await this.tellOnce(repo, number, head, account, {
-        key: `assignment-notice:${repo}#${number}:${id}`, kind: "publish", lead: refusedLead(id),
-        body: refusedNotice(id, refusal, persona), what: "its assignment was not taken over",
-      });
+      await this.tellOnce(repo, number, head, account, "publish", refusedAssignment(repo, number, event?.id ?? "unverified", refusal, persona));
       return null;
     }
-    // A handoff is keyed by its assignment and the head it completes; one keyed
-    // by the assignment alone covers the head it names.
     const key = `${eventKey}@${head}`;
-    const legacy = this.latestRecord(eventKey);
-    const prior = this.latestRecord(key) ?? (legacy?.headSha === head && HANDED_OVER.includes(legacy.outcome) ? legacy : undefined);
+    const prior = handoffOf(this.latestRecord(key), this.latestRecord(eventKey), head, HANDED_OVER);
     if (prior && HANDED_OVER.includes(prior.outcome)) {
       const receipt = this.receipt(prior.runId);
       if (this.options.runState && !["queued", "running", "waiting"].includes(receipt?.status ?? "")) {
         this.recovery(prior, deferred, `Native handoff run ${receipt?.status ?? "unavailable"}; PR is still open and assigned. Verify native workers and the current mandate; do not replay publication as a review.`);
-        await this.tellOnce(repo, number, head, account, {
-          key: `completion-notice:${repo}#${number}@${head}`, kind: "publish", lead: completionLead(head),
-          body: completionNotice(head, persona, this.config.escalate), what: "its completion ended without a result",
-        });
+        await this.tellOnce(repo, number, head, account, "publish", endedCompletion(repo, number, head, persona, this.config.escalate));
       }
       return true;
     }
-    if (!await this.approvedHead(repo, number, pr, account)) {
+    if (!await independentlyApproved(this.headReads(repo, number, head), { head, author: pr.user?.login ?? "", account, accountId: this.accountId, canWrite })) {
       if (!sameLogin(pr.user?.login, account)) return "review";
-      await this.tellOnce(repo, number, head, account, {
-        key: `approval-notice:${repo}#${number}@${head}`, kind: "publish", lead: approvalLead(head),
-        body: approvalNotice(head, persona), what: "its head waits for a person's approval",
-      });
+      await this.tellOnce(repo, number, head, account, "publish", awaitedApproval(repo, number, head, persona));
       return true;
     }
     // Assignment can arrive after a review was already handed to a worker.
     // Wait for existing native work instead of starting a concurrent publisher.
     if (this.hasActiveRun(repo, number)) return false;
     return this.deliver(bot, deferred, summary, {
-      ...base, key,
-      payload: {
-        ...this.payload("publish", "assignment_handoff", account, repo, pr, requester),
-        assignment: {
-          event_id: event!.id!, actor: requester, actor_id: event!.assigner!.id!,
-          assignee: account, assignee_id: this.accountId!, created_at: event!.created_at,
-        },
-      },
+      ...base, key, payload: { ...this.payload("publish", "assignment_handoff", account, repo, pr, requester), assignment: assignmentFacts(event!, account, this.accountId!) },
     });
   }
 
@@ -775,40 +738,11 @@ export class GithubIntake {
     deferred.push({ state: "needs_recovery", message: `${prior.repository}#${prior.number}: ${reason}`, pullRequest: repoKey(prior.repository, prior.number), attempts });
   }
 
-  /** An independent approval of the exact head, submitted after it last
-   * changed: this account's, or a live writer's other than the author's, and
-   * no current request for changes. */
-  private async approvedHead(repo: string, number: number, pr: z.output<typeof pullSchema>, account: string): Promise<boolean> {
-    const head = pr.head.sha;
-    const verdicts = await headVerdicts({
-      reviews: () => this.pages(`repos/${repo}/pulls/${number}/reviews`, reviewsSchema),
-      events: () => this.pages(`repos/${repo}/issues/${number}/events`, eventsSchema),
-      committerDate: async () => (await this.api(`repos/${repo}/commits/${head}`, commitSchema)).commit.committer?.date,
-    }, head, pr.user?.login ?? "");
-    if (verdicts.rejected) return false;
-    for (const user of verdicts.approvers) {
-      if (sameLogin(user.login, account)) {
-        if (user.id === undefined || user.id === this.accountId) return true;
-      } else if (await this.canWrite(repo, user.login, user.id)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** One conversation comment per head. The record is pruned with age and
-   * lost with the state file, so the account's own earlier comment on the
-   * pull request counts too, and a conversation too long to read completely
-   * gets none. A failed post is tried again on a later poll; a rate limit also makes the poll wait. */
-  private async tellRecovery(repo: string, number: number, head: string, account: string, notice: string): Promise<void> {
-    await this.tellOnce(repo, number, head, account, {
-      key: `recovery-notice:${repo}#${number}@${head}`, kind: "review", lead: recoveryLead(head), body: notice,
-      what: "its review run ended without a verdict",
-    });
-  }
-
-  /** One conversation comment for `key`, found again by its first words. */
-  private async tellOnce(repo: string, number: number, head: string, account: string, notice: { key: string; kind: IntakeKind; lead: string; body: string; what: string }): Promise<void> {
+  /** One conversation comment per notice key. The record is pruned with age
+   * and lost with the state file, so the account's own earlier comment with the
+   * notice's first words counts too, and a conversation too long to read
+   * completely gets none. A failed post is tried again on a later poll; a rate limit also makes the poll wait. */
+  private async tellOnce(repo: string, number: number, head: string, account: string, kind: IntakeKind, notice: Notice): Promise<void> {
     if (this.hasRecord(notice.key)) return;
     const path = `repos/${repo}/issues/${number}/comments`;
     let url: string | undefined;
@@ -822,7 +756,7 @@ export class GithubIntake {
       if (error instanceof GhError && error.kind === "rate_limited") throw error;
       return;
     }
-    this.record({ key: notice.key, kind: notice.kind, outcome: "notified", repository: repo, number, headSha: head, reason: `told the pull request that ${notice.what}${url ? `: ${url}` : ""}` });
+    this.record({ key: notice.key, kind, outcome: "notified", repository: repo, number, headSha: head, reason: `told the pull request that ${notice.what}${url ? `: ${url}` : ""}` });
   }
 
   private async publications(
@@ -885,6 +819,16 @@ export class GithubIntake {
       }) && done;
     }
     return done;
+  }
+
+  /** What a verdict on the head is read from; the reviews are read once. */
+  private headReads(repo: string, number: number, head: string): ReviewReads {
+    let read: Promise<z.output<typeof reviewsSchema>> | undefined;
+    return {
+      reviews: () => (read ??= this.pages(`repos/${repo}/pulls/${number}/reviews`, reviewsSchema)),
+      events: () => this.pages(`repos/${repo}/issues/${number}/events`, eventsSchema),
+      committerDate: async () => (await this.api(`repos/${repo}/commits/${head}`, commitSchema)).commit.committer?.date,
+    };
   }
 
   private async canWrite(repo: string, user: string, expectedId?: number): Promise<boolean> {
