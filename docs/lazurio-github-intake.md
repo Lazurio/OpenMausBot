@@ -216,9 +216,9 @@ repository settings or credentials. The shipped team explains these bounds.
 A qualifying assignment hands over one head at a time, review first. The
 completion task goes out only when the current head has an independent
 approval: a current APPROVED of this exact head (submitted after the head
-last changed) from this account, or from a person other than the author (a
-GitHub account of type User, never a bot; an unknown type fails closed) with
-live write, maintain or admin. A request for changes stands across commits
+last changed) from this account, or from another account than the author's
+of GitHub type User (never a bot; an unknown type fails closed) with live
+write, maintain or admin. GitHub type User does not prove a person. A request for changes stands across commits
 until its reviewer approves or it is dismissed, so any reviewer's latest
 APPROVED or CHANGES_REQUESTED on any commit being a request for changes
 blocks the completion. Without one, the
@@ -229,9 +229,10 @@ event. After a request for changes nothing is handed over until a new head.
 A new head after a completion means a review of that head and then its own
 completion; the handoff is keyed by the assignment event and the head, and a
 handoff recorded by its event alone covers the head it names. The account's
-own pull request is never reviewed by it: assigned to it, it waits for a
-person's approval of the head, and the pull request is told so once per
-head. A completion task never approves.
+own pull request is never reviewed or completed by it: assigned to it, it
+gets one comment per head that a person reviews and merges it. GitHub cannot
+show that an approver is a person (automation accounts are type User too),
+so no approval of it starts a completion. A completion task never approves.
 
 The same assignment and head are not automatically replayed: if the native
 run ends while the PR remains open and assigned, the status shows

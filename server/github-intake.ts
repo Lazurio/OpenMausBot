@@ -24,7 +24,7 @@ import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, d
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
 import { INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
 import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, recoveryLead, recoveryNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
-import { assignmentFacts, assignmentRefusal, latestAssignment, awaitedApproval, endedCompletion, handoffOf, independentlyApproved, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
+import { assignmentFacts, assignmentRefusal, latestAssignment, endedCompletion, handoffOf, independentlyApproved, ownPullRequest, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
 import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, login, reviewPlan, reviewsSchema, type ReviewDelivery, type ReviewReads } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
 import type { WebhookEvent, WebhookManager, WebhookReceiveResult, WebhookTrigger } from "./webhooks.ts";
@@ -711,11 +711,11 @@ export class GithubIntake {
       }
       return true;
     }
-    if (!await independentlyApproved(this.headReads(repo, number, head), { head, author: pr.user?.login ?? "", account, accountId: this.accountId, canWrite })) {
-      if (!sameLogin(pr.user?.login, account)) return "review";
-      await this.tellOnce(repo, number, head, account, "publish", awaitedApproval(repo, number, head, persona));
+    if (sameLogin(pr.user?.login, account)) {
+      await this.tellOnce(repo, number, head, account, "publish", ownPullRequest(repo, number, head, persona));
       return true;
     }
+    if (!await independentlyApproved(this.headReads(repo, number, head), { head, author: pr.user?.login ?? "", account, accountId: this.accountId, canWrite })) return "review";
     // Assignment can arrive after a review was already handed to a worker.
     // Wait for existing native work instead of starting a concurrent publisher.
     if (this.hasActiveRun(repo, number)) return false;

@@ -36,9 +36,10 @@ export async function assignmentRefusal(input: {
 }
 
 /** An independent approval of the exact head, submitted after it last
- * changed: the account's, or a person's (a GitHub account of type User, never
- * a bot; unknown fails closed) with live write other than the author's, and
- * no standing request for changes. */
+ * changed: the account's, or one by an account of GitHub type User (never a
+ * bot; unknown fails closed) with live write other than the author's, and no
+ * standing request for changes. Type User does not prove a person, so the
+ * account's own pull request is never completed on any approval. */
 export async function independentlyApproved(read: ReviewReads, input: {
   head: string; author: string; account: string; accountId: number | undefined; canWrite: (login: string, id?: number) => Promise<boolean>;
 }): Promise<boolean> {
@@ -96,15 +97,15 @@ function completionNotice(head: string, persona: string, escalate?: string): str
   ].join("\n");
 }
 
-const approvalLead = (head: string): string => `Head ${head} of this pull request waits for a person's approval`;
+const ownLead = (head: string): string => `Head ${head} of this pull request is not completed by its assignment`;
 
 /** The one comment per head for a pull request authored by the account and
- * assigned to it: the account never approves its own change. */
-function approvalNotice(head: string, persona: string): string {
+ * assigned to it: the account never approves or completes its own change. */
+function ownNotice(head: string, persona: string): string {
   return [
-    `${approvalLead(head)}: ${persona} authored it and never approves its own change.`,
+    `${ownLead(head)}: ${persona} authored it, never approves or completes its own change, and cannot verify that another approval comes from a person.`,
     "",
-    "Once a person with write access approves this head, the completion starts from the same assignment.",
+    "A person with write access reviews and merges it, or assigns it to another person.",
     "",
     `— ${persona}`,
   ].join("\n");
@@ -123,7 +124,7 @@ export const endedCompletion = (repo: string, number: number, head: string, pers
 });
 
 /** The one comment per head for the account's own assigned pull request. */
-export const awaitedApproval = (repo: string, number: number, head: string, persona: string): Notice => ({
-  key: `approval-notice:${repo}#${number}@${head}`, lead: approvalLead(head), body: approvalNotice(head, persona),
-  what: "its head waits for a person's approval",
+export const ownPullRequest = (repo: string, number: number, head: string, persona: string): Notice => ({
+  key: `own-notice:${repo}#${number}@${head}`, lead: ownLead(head), body: ownNotice(head, persona),
+  what: "the account's own pull request is completed by a person",
 });
