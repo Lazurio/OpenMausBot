@@ -36,15 +36,16 @@ export async function assignmentRefusal(input: {
 }
 
 /** An independent approval of the exact head, submitted after it last
- * changed: the account's, or a live writer's other than the author's, and no
- * current request for changes. */
+ * changed: the account's, or a person's (a GitHub account of type User, never
+ * a bot; unknown fails closed) with live write other than the author's, and
+ * no standing request for changes. */
 export async function independentlyApproved(read: ReviewReads, input: {
   head: string; author: string; account: string; accountId: number | undefined; canWrite: (login: string, id?: number) => Promise<boolean>;
 }): Promise<boolean> {
   const verdicts = await headVerdicts(read, input.head, input.author);
   if (verdicts.rejected) return false;
   for (const user of verdicts.approvers) {
-    if (same(user.login, input.account) ? user.id === undefined || user.id === input.accountId : await input.canWrite(user.login, user.id)) return true;
+    if (same(user.login, input.account) ? user.id === undefined || user.id === input.accountId : user.type === "User" && await input.canWrite(user.login, user.id)) return true;
   }
   return false;
 }

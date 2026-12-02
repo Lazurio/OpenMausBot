@@ -82,7 +82,7 @@ interface FakePr {
 
 function identity(login: string) {
   const ids: Record<string, number> = { "henry-bot": 12, alice: 11, matej: 14, steward: 13, reader: 15, stranger: 16 };
-  return { login, id: ids[login.toLowerCase()] ?? 99 };
+  return { login, id: ids[login.toLowerCase()] ?? 99, type: login.endsWith("[bot]") ? "Bot" : "User" };
 }
 
 class FakeGitHub {
@@ -1333,10 +1333,11 @@ describe("GitHub intake: assignment handoff", () => {
     expect(h.events().map(e => [e.number, e.kind]).sort()).toEqual([[1, "publish"], [2, "review"]]);
   });
 
-  it("never reviews its own assigned pull request: one comment per head until a person approves it, then the completion", async () => {
+  it("never reviews its own assigned pull request: one comment per head until a person, not a bot, approves it, then the completion", async () => {
     const h = harness({ assignmentHandoff: true });
     h.github.permissions.set("acme/app:alice", "write");
     h.github.permissions.set("acme/app:bob", "write");
+    h.github.permissions.set("acme/app:ci-bot[bot]", "write");
     const pr = h.github.pr({ repo: "acme/app", number: 42, author: "henry-bot" });
     h.github.assign(pr, "henry-bot", "alice");
     await h.intake.pollOnce();
@@ -1345,9 +1346,29 @@ describe("GitHub intake: assignment handoff", () => {
     const waits = () => pr.comments.filter((c) => c.user === "henry-bot" && c.body.startsWith(`Head ${HEAD_A} of this pull request waits for a person's approval`));
     expect(waits()).toHaveLength(1);
     expect(waits()[0].body).toContain("— Henry");
+    h.github.review(pr, "ci-bot[bot]", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events()).toHaveLength(0);
     h.github.review(pr, "bob", "APPROVED");
     await h.intake.pollOnce();
     expect(h.events()).toEqual([expect.objectContaining({ kind: "publish", reason: "assignment_handoff" })]);
+  });
+
+  it("keeps a request for changes on an earlier commit standing until its reviewer approves", async () => {
+    const h = harness({ assignmentHandoff: true });
+    for (const user of ["alice", "bob", "carol"]) h.github.permissions.set(`acme/app:${user}`, "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42 });
+    h.github.review(pr, "carol", "CHANGES_REQUESTED");
+    h.github.push(pr, HEAD_B);
+    h.github.review(pr, "bob", "APPROVED");
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    h.github.review(pr, "henry-bot", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().map(e => e.kind)).not.toContain("publish");
+    h.github.review(pr, "carol", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().filter(e => e.kind === "publish")).toEqual([expect.objectContaining({ head_sha: HEAD_B })]);
   });
 
   it("tells the pull request once, with the reason, when it does not take an assignment over", async () => {
