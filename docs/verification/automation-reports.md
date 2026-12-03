@@ -23,6 +23,16 @@ the chat it reports to (the bot's main chat unless the routine chose another):
   bot's Computer panel, which shows the same request.
 - **One line when a run fails**, once per run of failures, with what to fix.
 
+A bot with no chat of its own, such as a room member, reports with a run card
+in the chat or room the routine came from. That card appears once there is
+something to tell: the run waits on the person, fails, is missed, or completes
+with more than nothing new. A completed run whose reply is quiet, under the same rule
+as above, leaves no card, no unread mark and no notification there; its run history
+says "Nothing new". The exception is a quiet run after a run of that automation
+failed: its card says the automation completed again. A card already in the chat because the run asked something
+is updated to completed without marking the chat unread. A run with neither a
+chat nor a source marks its own conversation unread only when it says something.
+
 A file the run linked in its reply opens from the chat it reported to, as it
 would in the run's own conversation; other messages there still open only
 that chat's own files.

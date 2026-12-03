@@ -126,6 +126,12 @@ jobs:
             # in scripts/control-omb.ts a fixture that starts it only on a fake
             # wacli its caller hands over) and changes no other upstream file.
             server/webhooks.ts
+            # A quiet run of a bot with no chat of its own leaves no run card,
+            # unread mark or notification where it reports (issue #114): the
+            # card follow-up in server/index.ts, listed above, its end-to-end
+            # test and the sentence in the automation reports verification.
+            server/automation-reports.e2e.test.ts
+            docs/verification/automation-reports.md
             # The Lazurio shell slot (issue #16): the loader, the rail, the
             # padding rule, the shell's colour roles from the skin's tokens,
             # Buddy and the room the composer column keeps for his launcher
