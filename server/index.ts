@@ -5207,8 +5207,11 @@ bus.subscribe((event: RuntimeEvent) => {
         settlingTurns.add(event.threadId);
         liveTurnByThread.delete(event.threadId);
         const routineReportThread = routineRun ? routineSourceThread(routineRun) : null;
-        if (!routineReportThread && (!internal || reviewAnswer)) store.patchTask(bot.id, event.threadId, { unread: true });
-        if (routineRun && routineReportThread !== event.threadId) automationReports.runSettled(routineRun, completedTurnId);
+        const runElsewhere = routineRun && routineReportThread !== event.threadId ? routineRun : null;
+        if (runElsewhere) automationReports.runSettled(runElsewhere, completedTurnId);
+        const readRun = runElsewhere && (routines?.runForThread(event.threadId) ?? runElsewhere);
+        if (!routineReportThread && (!internal || reviewAnswer) && !(readRun && quietRoutineRun(readRun))) store.patchTask(bot.id, event.threadId, { unread: true });
+        if (readRun) syncRoutineRunToSource(readRun);
         else if ((!routineRun || routineRun.status === "completed") && !internal) {
           notify(buildNotification("done", bot, event.threadId, routineRun ? reply || routineRun.output || routineRun.routineName : reply, { avatarUrl: bot.avatarUrl }), routineRun ? { routine: true } : undefined);
         }
@@ -6527,6 +6530,14 @@ function routineSourceThread(run: RoutineRun): string | null {
   return routineSourceOwner(run)?.threadId ?? null;
 }
 
+/** A bot's completed run whose reply said nothing new, unless the card before it of its automation there said a run failed. */
+function quietRoutineRun(run: RoutineRun, sourceThreadId?: string): boolean {
+  if (run.target !== "bot" || run.status !== "completed" || run.report?.state !== "quiet") return false;
+  const before = sourceThreadId ? store.messagesFor(sourceThreadId).findLast((message) =>
+    message.kind === "routine.run" && message.routineRun?.routineId === run.routineId && message.routineRun.runId !== run.id) : undefined;
+  return before?.routineRun?.status !== "failed";
+}
+
 function syncRoutineRunToSource(run: RoutineRun): string | null {
   const source = routineSourceOwner(run);
   if (!source) {
@@ -6534,16 +6545,19 @@ function syncRoutineRunToSource(run: RoutineRun): string | null {
     if (execution?.routineRunId === run.id) {
       store.patchTask(run.botId, execution.threadId, {
         routineRunId: undefined,
-        ...(["waiting", "completed", "failed", "missed"].includes(run.status) ? { unread: true } : {}),
+        ...(["waiting", "completed", "failed", "missed"].includes(run.status) && !quietRoutineRun(run) ? { unread: true } : {}),
       });
     }
     return null;
   }
   const sourceThreadId = source.threadId;
   const existing = store.messagesFor(sourceThreadId).find((message) => message.kind === "routine.run" && message.routineRun?.runId === run.id);
+  const quiet = quietRoutineRun(run, sourceThreadId);
   // A bot's run speaks in its own lines; a room goal, a run that began before those existed, and one with no chat of its bot to speak in that works elsewhere keep a card.
-  const card = existing || run.target === "room-goal" || (run.threadId !== sourceThreadId && !automationReports.speaksFor(run)) ? routineRunCard(run) : null;
-  const statusChanged = card !== null && existing?.routineRun?.status !== run.status;
+  // That card of a bot's run appears once there is something to tell: it waits, fails, is missed, or completes with more than nothing new.
+  const told = ["waiting", "completed", "failed", "missed"].includes(run.status) && !quiet;
+  const card = existing || run.target === "room-goal" || (told && run.threadId !== sourceThreadId && !automationReports.speaksFor(run)) ? routineRunCard(run) : null;
+  const statusChanged = card !== null && existing?.routineRun?.status !== run.status && !quiet;
   if (existing && card) {
     store.patchMessage(sourceThreadId, existing.id, { text: routineRunFallbackText(card), routineRun: card });
   } else if (card) {
@@ -6688,7 +6702,8 @@ routines = new RoutineManager({
     }
   },
   interruptGoal: interruptRoutineGroupGoal,
-  onRunChanged: (run) => { cloudHealth?.noteRoutineRun(run); syncRoutineRunToSource(run); },
+  // A bot's completed run is synced where its turn settles, once its reply is read for whether it says anything.
+  onRunChanged: (run) => { cloudHealth?.noteRoutineRun(run); if (run.target !== "bot" || run.status !== "completed" || run.report?.state === "quiet") syncRoutineRunToSource(run); },
   onRunCut: (run) => run.groupId ? coordinator.cancelRoom(run.groupId, run.threadId!, ROUTINE_RESTARTED) : coordinator.cancelDirect(run.threadId!, ROUTINE_RESTARTED),
   onRunFailed: (run, alert) => {
     cloudHealth?.noteRoutineRun(run);

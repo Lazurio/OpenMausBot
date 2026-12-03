@@ -417,3 +417,99 @@ it("tells the main chat about a run missed while the computer was off, which has
     await restartable.close();
   }
 }, 120_000);
+
+it("keeps a quiet run of a bot with no chat of its own out of the room it reports to: no card, no unread, no notification", async () => {
+  const restartable = await launchRestartableServer({ scripted: true });
+  const { url } = restartable;
+  const api = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${url}${path}`, {
+      method, headers: { "content-type": "application/json", origin: url }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const value = await response.json() as any;
+    expect(response.status, `${method} ${path}: ${JSON.stringify(value)}`).toBeLessThan(300);
+    return value;
+  };
+  try {
+    const { bot: sam } = await runControlOmb(["new-bot", "--name", "Sam", "--url", url]) as any;
+    const { group: room } = await api("POST", "/api/groups", {
+      name: "Ops", memberIds: [sam.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: sam.id } },
+    });
+    await api("PATCH", `/api/bots/${sam.id}`, { hidden: true });
+    const { routine } = await api("POST", "/api/routines", {
+      name: "Inbox watch", prompt: "Do the Inbox watch check.", botId: sam.id, enabled: false,
+      schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 },
+    });
+    await restartable.stop();
+    const file = join(restartable.dataDir, "routines.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.routines.find((each: any) => each.id === routine.id).sourceThreadId = room.threadId;
+    writeFileSync(file, JSON.stringify(saved));
+    await restartable.start();
+    const header = `Routine ${JSON.stringify("Inbox watch")} — do this now:`;
+    const gate = join(restartable.dataDir, "finish-asking-run");
+    const script = (...entries: ScriptEntry[]) => writeFileSync(restartable.planPath, JSON.stringify({ [sam.id]: { script: [
+      { key: "quiet", match: [header], reply: "Checked 14 emails.\nNOTHING NEW" },
+      { key: "found", match: [header], reply: "Acme replied: they need the invoice by Friday." },
+      ...entries,
+    ] } }));
+    // A failed run is retried; it fails for good once every attempt does.
+    script({ key: "failed", match: [header], reply: "never", fail: true, repeat: true });
+    events = await openSse(`${url}/api/events`, { origin: url });
+    const runs = async () => (await api("GET", "/api/routines")).runs as any[];
+    const run = async (id: string) => (await runs()).find((candidate) => candidate.id === id);
+    const cards = async () => (await api("GET", `/api/threads/${room.threadId}/messages?limit=200`)).messages
+      .filter((message: any) => message.kind === "routine.run").map((message: any) => [message.routineRun.runId, message.routineRun.status]);
+    const unread = async () => (await api("GET", "/api/bots?messages=0")).groups.find((group: any) => group.id === room.id).unread as boolean;
+    const told = (threadIds: string[]) => events!.frames.filter((frame) => frame.kind === "notify" && threadIds.includes(frame.notification.threadId))
+      .map((frame) => frame.notification.kind as string);
+    const runOnce = async (status: string) => {
+      await api("PATCH", `/api/groups/${room.id}`, { unread: false });
+      const id = (await api("POST", `/api/routines/${routine.id}/run`)).run.id as string;
+      await expect.poll(async () => (await run(id))?.status, { timeout: 30_000 }).toBe(status);
+      return id;
+    };
+
+    const quiet = await runOnce("completed");
+    await expect.poll(async () => (await run(quiet))?.report?.state, { timeout: 10_000 }).toBe("quiet");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await cards()).toEqual([]);
+    expect(await unread()).toBe(false);
+    expect(told([room.threadId, (await run(quiet)).threadId])).toEqual([]);
+
+    const found = await runOnce("completed");
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"]]);
+    expect(await unread()).toBe(true);
+    expect(told([room.threadId, (await run(found)).threadId])).toContain("done");
+
+    const failed = await runOnce("failed");
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [failed, "failed"]]);
+    expect(await unread()).toBe(true);
+
+    script({ key: "recovered", match: [header], reply: "NOTHING NEW" }, { key: "asked", match: [header], reply: "NOTHING NEW", gateFile: gate });
+    const recovered = await runOnce("completed");
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [failed, "failed"], [recovered, "completed"]]);
+    expect(await unread()).toBe(true);
+    expect(told([room.threadId, (await run(recovered)).threadId]).filter((kind) => kind === "done")).toEqual([]);
+
+    await api("PATCH", `/api/groups/${room.id}`, { unread: false });
+    const asked = (await api("POST", `/api/routines/${routine.id}/run`)).run.id as string;
+    await expect.poll(async () => (await run(asked))?.status, { timeout: 30_000 }).toBe("running");
+    const answers = await brokerOf({ dataDir: restartable.dataDir } as Awaited<ReturnType<typeof server>>, (await run(asked)).threadId);
+    broker!.write(JSON.stringify({ t: "ask", kind: "question", id: "which-account", tool: "ask_user", input: { question: "Which account should I check?" } }) + "\n");
+    await expect.poll(cards, { timeout: 20_000 }).toContainEqual([asked, "waiting"]);
+    expect(await unread()).toBe(true);
+    const request = (await api("GET", `/api/threads/${(await run(asked)).threadId}/messages?limit=200`)).messages
+      .find((message: any) => message.card?.requestId).card.requestId as string;
+    await api("POST", `/api/threads/${(await run(asked)).threadId}/respond`, { requestId: request, behavior: "answer", message: "Work" });
+    await expect.poll(() => answers.find((answer) => answer.id === "which-account"), { timeout: 20_000 }).toBeTruthy();
+    await api("PATCH", `/api/groups/${room.id}`, { unread: false });
+    writeFileSync(gate, "done");
+    await expect.poll(async () => (await run(asked))?.status, { timeout: 30_000 }).toBe("completed");
+    await expect.poll(cards, { timeout: 10_000 }).toContainEqual([asked, "completed"]);
+    expect(await unread()).toBe(false);
+    expect(told([room.threadId, (await run(asked)).threadId]).filter((kind) => kind === "done")).toEqual([]);
+
+  } finally {
+    await restartable.close();
+  }
+}, 180_000);
