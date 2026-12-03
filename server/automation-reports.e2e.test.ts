@@ -499,11 +499,15 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
     // A run that reported, stopped before its reply was read: its card comes on start, once.
     const { report: _report, ...unread_ } = await run(found);
     const unreadRun = { ...unread_, id: "crashed-before-reading", finishedAt: Date.now() };
+    await api("PATCH", `/api/groups/${room.id}`, { unread: false });
     await crashAfter(unreadRun);
     await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [unreadRun.id, "completed"]]);
     expect(await unread()).toBe(true);
+    // The unread mark is written before the card, so a card on start was marked: once read, it stays read.
+    await api("PATCH", `/api/groups/${room.id}`, { unread: false });
     await crashAfter();
     expect(await cards()).toEqual([[found, "completed"], [unreadRun.id, "completed"]]);
+    expect(await unread()).toBe(false);
 
     const failed = await runOnce("failed");
     const before = [[found, "completed"], [unreadRun.id, "completed"]];
