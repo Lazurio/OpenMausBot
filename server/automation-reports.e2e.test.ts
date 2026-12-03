@@ -418,7 +418,7 @@ it("tells the main chat about a run missed while the computer was off, which has
   }
 }, 120_000);
 
-it("keeps a quiet run of a bot with no chat of its own out of the room it reports to: no card, no unread, no notification", async () => {
+it("keeps a quiet run of a bot with no chat of its own out of the room it reports to: no card, no unread, no notification; a card only once there is something to tell", async () => {
   const restartable = await launchRestartableServer({ scripted: true });
   const { url } = restartable;
   const api = async (method: string, path: string, body?: unknown) => {
@@ -431,27 +431,33 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
   };
   try {
     const { bot: sam } = await runControlOmb(["new-bot", "--name", "Sam", "--url", url]) as any;
+    const { bot: lead } = await runControlOmb(["new-bot", "--name", "Lead", "--url", url]) as any;
     const { group: room } = await api("POST", "/api/groups", {
-      name: "Ops", memberIds: [sam.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: sam.id } },
+      name: "Ops", memberIds: [sam.id, lead.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: lead.id } },
     });
     await api("PATCH", `/api/bots/${sam.id}`, { hidden: true });
     const { routine } = await api("POST", "/api/routines", {
       name: "Inbox watch", prompt: "Do the Inbox watch check.", botId: sam.id, enabled: false,
       schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 },
     });
+    const { routine: goal } = await api("POST", "/api/routines", {
+      name: "Weekly plan", prompt: "Plan the week as a team.", target: "room-goal", groupId: room.id, botId: lead.id, enabled: false,
+      schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 },
+    });
     await restartable.stop();
     const file = join(restartable.dataDir, "routines.json");
     const saved = JSON.parse(readFileSync(file, "utf8"));
-    saved.routines.find((each: any) => each.id === routine.id).sourceThreadId = room.threadId;
+    for (const each of saved.routines.filter((candidate: any) => [routine.id, goal.id].includes(candidate.id))) each.sourceThreadId = room.threadId;
     writeFileSync(file, JSON.stringify(saved));
     await restartable.start();
     const header = `Routine ${JSON.stringify("Inbox watch")} — do this now:`;
     const gate = join(restartable.dataDir, "finish-asking-run");
+    const goalGate = join(restartable.dataDir, "finish-goal");
     const script = (...entries: ScriptEntry[]) => writeFileSync(restartable.planPath, JSON.stringify({ [sam.id]: { script: [
       { key: "quiet", match: [header], reply: "Checked 14 emails.\nNOTHING NEW" },
       { key: "found", match: [header], reply: "Acme replied: they need the invoice by Friday." },
       ...entries,
-    ] } }));
+    ] }, [lead.id]: { script: [{ key: "goal", match: ["Plan the week as a team."], reply: "Planned.", gateFile: goalGate, repeat: true }] } }));
     // A failed run is retried; it fails for good once every attempt does.
     script({ key: "failed", match: [header], reply: "never", fail: true, repeat: true });
     events = await openSse(`${url}/api/events`, { origin: url });
@@ -480,6 +486,12 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
     await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"]]);
     expect(await unread()).toBe(true);
     expect(told([room.threadId, (await run(found)).threadId])).toContain("done");
+    events.close();
+    await restartable.stop();
+    await restartable.start();
+    events = await openSse(`${url}/api/events`, { origin: url });
+    expect(await cards()).toEqual([[found, "completed"]]);
+    expect(await unread()).toBe(true);
 
     const failed = await runOnce("failed");
     await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [failed, "failed"]]);
@@ -494,6 +506,7 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
     await api("PATCH", `/api/groups/${room.id}`, { unread: false });
     const asked = (await api("POST", `/api/routines/${routine.id}/run`)).run.id as string;
     await expect.poll(async () => (await run(asked))?.status, { timeout: 30_000 }).toBe("running");
+    expect((await cards()).filter(([id]: string[]) => id === asked)).toEqual([]);
     const answers = await brokerOf({ dataDir: restartable.dataDir } as Awaited<ReturnType<typeof server>>, (await run(asked)).threadId);
     broker!.write(JSON.stringify({ t: "ask", kind: "question", id: "which-account", tool: "ask_user", input: { question: "Which account should I check?" } }) + "\n");
     await expect.poll(cards, { timeout: 20_000 }).toContainEqual([asked, "waiting"]);
@@ -508,6 +521,12 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
     await expect.poll(cards, { timeout: 10_000 }).toContainEqual([asked, "completed"]);
     expect(await unread()).toBe(false);
     expect(told([room.threadId, (await run(asked)).threadId]).filter((kind) => kind === "done")).toEqual([]);
+
+    // A room goal's card stays live while it works.
+    const goalRun = (await api("POST", `/api/routines/${goal.id}/run`)).run.id as string;
+    await expect.poll(cards, { timeout: 30_000 }).toContainEqual([goalRun, "running"]);
+    await api("POST", `/api/routine-runs/${goalRun}/cancel`);
+    await expect.poll(cards, { timeout: 30_000 }).toContainEqual([goalRun, "cancelled"]);
 
   } finally {
     await restartable.close();
