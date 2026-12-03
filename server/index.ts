@@ -6533,9 +6533,25 @@ function routineSourceThread(run: RoutineRun): string | null {
 /** A bot's completed run whose reply said nothing new, unless the card before it of its automation there said a run failed. */
 function quietRoutineRun(run: RoutineRun, sourceThreadId?: string): boolean {
   if (run.target !== "bot" || run.status !== "completed" || run.report?.state !== "quiet") return false;
-  const before = sourceThreadId ? store.messagesFor(sourceThreadId).findLast((message) =>
-    message.kind === "routine.run" && message.routineRun?.routineId === run.routineId && message.routineRun.runId !== run.id) : undefined;
+  const before = sourceThreadId ? store.messagesFor(sourceThreadId).findLast((message) => message.kind === "routine.run" &&
+    message.routineRun?.routineId === run.routineId && message.routineRun.runId !== run.id && message.at <= (run.finishedAt ?? Infinity)) : undefined;
   return before?.routineRun?.status !== "failed";
+}
+
+/** A process that stopped between a bot run's completion and its delivery left it undelivered: deliver it now, once. */
+function deliverSettledRoutineRuns(): void {
+  for (const run of (routines?.listRuns() ?? []).reverse()) {
+    if (run.target !== "bot" || run.status !== "completed" || run.deliver === "brief" || !run.threadId) continue;
+    const source = routineSourceOwner(run);
+    if (source?.threadId === run.threadId) continue;
+    const card = source && store.messagesFor(source.threadId).find((message) => message.kind === "routine.run" && message.routineRun?.runId === run.id);
+    const delivered = !source ? store.taskByThread(run.botId, run.threadId)?.routineRunId !== run.id
+      : automationReports.speaksFor(run) ? run.report !== undefined
+      : card ? card.routineRun?.status === run.status : quietRoutineRun(run, source.threadId);
+    if (delivered) continue;
+    if (!run.report) automationReports.runSettled(run);
+    syncRoutineRunToSource(routines?.listRuns().find((each) => each.id === run.id) ?? run);
+  }
 }
 
 function syncRoutineRunToSource(run: RoutineRun): string | null {
@@ -12063,6 +12079,7 @@ server.listen(PORT, "127.0.0.1", async () => {
   companyRuntimeReady();
   console.log(`openmausbot server on http://127.0.0.1:${PORT}`);
   followupsReady = true;
+  deliverSettledRoutineRuns();
   drainQueuedSends();
   drainQueuedChannelSends();
   startUpkeep({ bots: () => store.bots, retentionDays: () => threadEventLogRetentionDays(cfg), busy: threadBusy, openDirectHandoff: (threadId) => coordinator.activeDirect(threadId) });

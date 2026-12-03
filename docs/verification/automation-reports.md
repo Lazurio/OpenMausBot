@@ -34,8 +34,9 @@ says "Nothing new". A quiet run after a failed run of that automation still
 gets a card saying it completed. A card already in the chat because the run
 asked something is updated to completed without marking the chat unread. A run
 with neither a chat nor a source marks its own conversation unread only when
-it says something. The card of a completed run is written in the same step that
-reads its reply, so a restart cannot fall between them.
+it says something. A server that stopped between a run's completion and its
+card, or between its quiet verdict and its card, delivers it once on its next
+start.
 
 A file the run linked in its reply opens from the chat it reported to, as it
 would in the run's own conversation; other messages there still open only
@@ -77,7 +78,8 @@ person's running turn, a question copied into the chat and answered there, by a 
 a `NEEDS INPUT` answer (typed or a 👍) reaching the bot with the report in its context, a
 webhook run, failures said once, Chief escalations, a person's turn in a
 waiting run's conversation, and the run card of a room member's automation
-(quiet, reporting, failed, recovered, asking, a restart, and a room goal).
+(quiet, reporting, failed, recovered, asking, a room goal, and a stop between a
+run's completion and its delivery).
 On a shared workspace, only someone who may answer in the chat a run reports
 to can answer the copy of its card there (`server/card-answerers.e2e.test.ts`).
 
