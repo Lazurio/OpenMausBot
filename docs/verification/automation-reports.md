@@ -26,12 +26,16 @@ the chat it reports to (the bot's main chat unless the routine chose another):
 A bot with no chat of its own, such as a room member, reports with a run card
 in the chat or room the routine came from. That card appears once there is
 something to tell: the run waits on the person, fails, is missed, or completes
-with more than nothing new. A completed run whose reply is quiet, under the same rule
-as above, leaves no card, no unread mark and no notification there; its run history
-says "Nothing new". The exception is a quiet run after a run of that automation
-failed: its card says the automation completed again. A card already in the chat because the run asked something
-is updated to completed without marking the chat unread. A run with neither a
-chat nor a source marks its own conversation unread only when it says something.
+with more than nothing new. A queued or running run shows no card there, the
+same as a bot's own report lines; a room goal's card shows its progress from
+the start. A completed run whose reply is quiet, under the same rule as above,
+leaves no card, no unread mark and no notification there, and its run history
+says "Nothing new". A quiet run after a failed run of that automation still
+gets a card saying it completed. A card already in the chat because the run
+asked something is updated to completed without marking the chat unread. A run
+with neither a chat nor a source marks its own conversation unread only when
+it says something. The card of a completed run is written in the same step that
+reads its reply, so a restart cannot fall between them.
 
 A file the run linked in its reply opens from the chat it reported to, as it
 would in the run's own conversation; other messages there still open only
@@ -71,8 +75,9 @@ fake engine (`FAKE_CLAUDE_ROOM_PLAN`), reaching the permission broker the way
 the CLI's proxy does: quiet and reporting runs, a report held behind the
 person's running turn, a question copied into the chat and answered there, by a reply or a 👍,
 a `NEEDS INPUT` answer (typed or a 👍) reaching the bot with the report in its context, a
-webhook run, failures said once, Chief escalations, and a person's turn in a
-waiting run's conversation.
+webhook run, failures said once, Chief escalations, a person's turn in a
+waiting run's conversation, and the run card of a room member's automation
+(quiet, reporting, failed, recovered, asking, a restart, and a room goal).
 On a shared workspace, only someone who may answer in the chat a run reports
 to can answer the copy of its card there (`server/card-answerers.e2e.test.ts`).
 
