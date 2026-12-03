@@ -468,6 +468,16 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
     const unread = async () => (await api("GET", "/api/bots?messages=0")).groups.find((group: any) => group.id === room.id).unread as boolean;
     const told = (threadIds: string[]) => events!.frames.filter((frame) => frame.kind === "notify" && threadIds.includes(frame.notification.threadId))
       .map((frame) => frame.notification.kind as string);
+    /** Stops the server as a crash would leave it: these runs completed, their delivery never written. */
+    const crashAfter = async (...runs: any[]) => {
+      events!.close();
+      await restartable.stop();
+      const state = JSON.parse(readFileSync(file, "utf8"));
+      state.runs.push(...runs);
+      writeFileSync(file, JSON.stringify(state));
+      await restartable.start();
+      events = await openSse(`${url}/api/events`, { origin: url });
+    };
     const runOnce = async (status: string) => {
       await api("PATCH", `/api/groups/${room.id}`, { unread: false });
       const id = (await api("POST", `/api/routines/${routine.id}/run`)).run.id as string;
@@ -486,22 +496,36 @@ it("keeps a quiet run of a bot with no chat of its own out of the room it report
     await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"]]);
     expect(await unread()).toBe(true);
     expect(told([room.threadId, (await run(found)).threadId])).toContain("done");
-    events.close();
-    await restartable.stop();
-    await restartable.start();
-    events = await openSse(`${url}/api/events`, { origin: url });
-    expect(await cards()).toEqual([[found, "completed"]]);
+    // A run that reported, stopped before its reply was read: its card comes on start, once.
+    const { report: _report, ...unread_ } = await run(found);
+    const unreadRun = { ...unread_, id: "crashed-before-reading", finishedAt: Date.now() };
+    await crashAfter(unreadRun);
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [unreadRun.id, "completed"]]);
     expect(await unread()).toBe(true);
+    await crashAfter();
+    expect(await cards()).toEqual([[found, "completed"], [unreadRun.id, "completed"]]);
 
     const failed = await runOnce("failed");
-    await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [failed, "failed"]]);
+    const before = [[found, "completed"], [unreadRun.id, "completed"]];
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([...before, [failed, "failed"]]);
     expect(await unread()).toBe(true);
 
-    script({ key: "recovered", match: [header], reply: "NOTHING NEW" }, { key: "asked", match: [header], reply: "NOTHING NEW", gateFile: gate });
+    script({ key: "recovered", match: [header], reply: "NOTHING NEW" });
     const recovered = await runOnce("completed");
-    await expect.poll(cards, { timeout: 10_000 }).toEqual([[found, "completed"], [failed, "failed"], [recovered, "completed"]]);
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([...before, [failed, "failed"], [recovered, "completed"]]);
     expect(await unread()).toBe(true);
     expect(told([room.threadId, (await run(recovered)).threadId]).filter((kind) => kind === "done")).toEqual([]);
+
+    // A quiet run after a failure, stopped between its verdict and its card: the card saying it completed comes on start.
+    script({ key: "failed-again", match: [header], reply: "never", fail: true, repeat: true });
+    const failedAgain = await runOnce("failed");
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([...before, [failed, "failed"], [recovered, "completed"], [failedAgain, "failed"]]);
+    await api("PATCH", `/api/groups/${room.id}`, { unread: false });
+    const quietRun = { ...await run(quiet), id: "crashed-before-its-card", finishedAt: Date.now() };
+    await crashAfter(quietRun);
+    await expect.poll(cards, { timeout: 10_000 }).toEqual([...before, [failed, "failed"], [recovered, "completed"], [failedAgain, "failed"], [quietRun.id, "completed"]]);
+    expect(await unread()).toBe(true);
+    script({ key: "asked", match: [header], reply: "NOTHING NEW", gateFile: gate });
 
     await api("PATCH", `/api/groups/${room.id}`, { unread: false });
     const asked = (await api("POST", `/api/routines/${routine.id}/run`)).run.id as string;
