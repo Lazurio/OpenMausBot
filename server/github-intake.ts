@@ -19,6 +19,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { ghFailure, GhError, ghText, longestRefusal, statedWaitMs, type GhRunner, type RateLimit } from "./github-intake-gh.ts";
 import { pollDelayMs, refusalLine, spacedSearches } from "./github-intake-pace.ts";
+import { searchPullRequests, type SearchHit } from "./github-intake-search.ts";
 import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./github-intake-config.ts";
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
@@ -38,7 +39,6 @@ export const INTAKE_EVENT_TYPES = ["github.review", "github.publish", "github.de
 export const INTAKE_MAX_PENDING_RUNS = 6;
 
 const GH_CONCURRENCY = 4;
-const SEARCH_PAGES = 3;
 const LIST_PAGES = 10;
 const REPO_REFRESH_MS = 15 * 60_000;
 const MAX_RECORDS = 10_000;
@@ -51,14 +51,6 @@ const DECISIONS = 2;
 // ── GitHub response shapes (only the fields the intake reads) ─────────────
 
 const userSchema = login;
-const searchSchema = z.object({
-  items: z.array(z.object({
-    number: z.number().int().positive(),
-    repository_url: z.string(),
-    updated_at: z.string(),
-    draft: z.boolean().optional(),
-  })),
-});
 const repoListSchema = z.array(z.object({
   full_name: z.string(),
   archived: z.boolean().optional(),
@@ -460,23 +452,21 @@ export class GithubIntake {
   private async candidates(account: string): Promise<Candidate[]> {
     const spaced = spacedSearches((this.config.searchGapSeconds ?? INTAKE_DEFAULTS.searchGapSeconds) * 1_000, { now: this.now, sleep: this.options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))), random: this.options.random ?? Math.random });
     const found = new Map<string, Candidate>();
-    const add = (items: z.output<typeof searchSchema>["items"], role: Role, allow?: (repo: string) => boolean) => {
-      for (const item of items) {
-        const match = item.repository_url.match(/\/repos\/([^/]+\/[^/]+)$/);
-        if (!match) continue;
-        const repo = match[1];
+    const add = (hits: SearchHit[], role: Role, allow?: (repo: string) => boolean) => {
+      for (const { repo, number, updatedAt } of hits) {
         if (!this.ownerAllowed(repo)) continue;
         if (allow && !allow(repo)) continue;
-        const key = repoKey(repo, item.number);
-        const candidate = found.get(key) ?? { repo, number: item.number, updatedAt: item.updated_at, roles: new Set() };
+        const key = repoKey(repo, number);
+        const candidate = found.get(key) ?? { repo, number, updatedAt, roles: new Set() };
         candidate.roles.add(role);
         found.set(key, candidate);
       }
     };
 
-    add(await this.search(`is:pr is:open archived:false review-requested:${account}`, spaced), "requested");
-    add(await this.search(`is:pr is:open archived:false draft:false reviewed-by:${account}`, spaced), "reviewed");
-    add(await this.search(`is:pr is:open archived:false assignee:${account}`, spaced), "assigned");
+    const search = (query: string, role: Role) => searchPullRequests((path, schema, flags) => this.api(path, schema, flags), query, role, spaced, this.log);
+    add(await search(`is:pr is:open archived:false review-requested:${account}`, "requested"), "requested");
+    add(await search(`is:pr is:open archived:false draft:false reviewed-by:${account}`, "reviewed"), "reviewed");
+    add(await search(`is:pr is:open archived:false assignee:${account}`, "assigned"), "assigned");
 
     if (this.config.scope === "organization") {
       const pushable = new Map<string, { owner: string; type: string }>();
@@ -488,7 +478,7 @@ export class GithubIntake {
       const owners = new Map<string, string>();
       for (const { owner, type } of pushable.values()) owners.set(owner.toLowerCase(), `${type === "Organization" ? "org" : "user"}:${owner}`);
       for (const qualifier of owners.values()) {
-        add(await this.search(`is:pr is:open archived:false draft:false ${qualifier}`, spaced), "organization", (repo) => pushable.has(repo.toLowerCase()));
+        add(await search(`is:pr is:open archived:false draft:false ${qualifier}`, "organization"), "organization", (repo) => pushable.has(repo.toLowerCase()));
       }
     }
     return [...found.values()];
@@ -501,16 +491,6 @@ export class GithubIntake {
 
   private isExcluded(repo: string): boolean {
     return this.excluded.some((pattern) => pattern.test(repo));
-  }
-
-  private async search(query: string, spaced: ReturnType<typeof spacedSearches>): Promise<z.output<typeof searchSchema>["items"]> {
-    const items: z.output<typeof searchSchema>["items"] = [];
-    for (let page = 1; page <= SEARCH_PAGES; page++) {
-      const result = await spaced(() => this.api(`search/issues?q=${encodeURIComponent(query)}&per_page=100&page=${page}`, searchSchema));
-      items.push(...result.items);
-      if (result.items.length < 100) break;
-    }
-    return items;
   }
 
   private async pushableRepos(): Promise<z.output<typeof repoListSchema>> {

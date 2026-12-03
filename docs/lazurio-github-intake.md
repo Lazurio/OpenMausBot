@@ -544,14 +544,20 @@ poll waits for it, like any other refused call. An assignment handoff that ends 
 - One poll at a time, every interval, spread by a random ±20 % so two
   intakes under one account do not ask in the same second. The interval
   runs from the end of a poll.
+- The searches go through GraphQL (`gh api graphql`, `search(type: ISSUE)`)
+  and ask only for the number, repository and `updatedAt` of each pull
+  request: a page of 100 is a few kB at a cost of 1 point, where a REST
+  search page carries every issue object (700–780 kB for a busy reviewer),
+  and runs of those GitHub refused with a secondary rate limit. They page
+  through `pageInfo` up to GitHub's 1,000 results per query; a query that
+  found more is logged as cut off. A refused GraphQL search ends the poll
+  `rate_limited` with the same wait as any refused call.
 - The searches of one poll (every page of every query) run at least
   `OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS` apart, measured from the end of
-  the previous search, plus up to 20 %. GitHub refused full-page searches
-  run back to back with a secondary rate limit after about 15 s and let
-  them through 10 s apart (measured on 2026-12-02; GitHub does not publish
-  this limit). An idle poll with three single-page searches therefore takes
-  about 20–25 s, and each further page or `organization` owner adds 10–12 s.
-  Waiting deployments are read beside the searches, not after them.
+  the previous search, plus up to 20 %. An idle poll with three single-page
+  searches therefore takes about 20–25 s, and each further page or
+  `organization` owner adds 10–12 s. Waiting deployments are read beside
+  the searches, not after them.
 - Every `gh api` call asks for the response headers (`--include`). When
   GitHub refuses a call with a rate limit and states how long to wait
   (`retry-after`, or `x-ratelimit-reset` with `x-ratelimit-remaining: 0`,
