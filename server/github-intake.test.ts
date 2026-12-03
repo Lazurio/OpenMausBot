@@ -7,8 +7,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { z } from "zod";
 
 import { classify, GhError, ghText, longestRefusal, spawnGh, splitIncluded, type GhResult } from "./github-intake-gh.ts";
+import { searchPullRequests } from "./github-intake-search.ts";
 import { PACE_CAP_MS, PACE_MIN_REFUSAL_MS, PACE_SEARCH_GAP_SPREAD, PACE_SPREAD, pollDelayMs, spacedSearches } from "./github-intake-pace.ts";
 import { loggedEnvironment } from "./github-intake-deployments.ts";
 import {
@@ -195,7 +197,8 @@ class FakeGitHub {
     expect(args[0]).toBe("api");
     const path = args[args.length - 1];
     const method = args.includes("--method") ? args[args.indexOf("--method") + 1] : "GET";
-    const call = method === "GET" ? path : `${method} ${path}`;
+    const field = (name: string) => args.find((arg, i) => args[i - 1] === "-f" && arg.startsWith(`${name}=`))?.slice(name.length + 1);
+    const call = path === "graphql" ? `graphql?q=${field("q")}&after=${field("after") ?? ""}` : method === "GET" ? path : `${method} ${path}`;
     this.calls.push(call);
     if (this.login === null) {
       return { ok: false, code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login" };
@@ -205,10 +208,11 @@ class FakeGitHub {
       return { ok: false, code: 1, stderr: "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)", status: this.refuse.status ?? 403, headers: this.refuse.headers };
     }
     if (this.failing && path.startsWith(this.failing)) return { ok: false, code: 1, stderr: "gh: Server Error (HTTP 502)" };
+    const ok = (value: unknown): GhResult => ({ ok: true, stdout: JSON.stringify(value) });
+    if (path === "graphql") return ok(this.graphqlSearch(field("query") ?? "", field("q") ?? "", field("after")));
     const url = new URL(path, "https://api.github.test/");
     const page = Number(url.searchParams.get("page") || 1);
     const paged = <T>(items: T[]) => (page === 1 ? items : []);
-    const ok = (value: unknown): GhResult => ({ ok: true, stdout: JSON.stringify(value) });
     const notFound: GhResult = { ok: false, code: 1, stderr: "gh: Not Found (HTTP 404)" };
 
     if (method === "POST") {
@@ -216,9 +220,9 @@ class FakeGitHub {
       const pr = target ? this.find(target[1], Number(target[2])) : undefined;
       if (!pr) return notFound;
       if (this.refuseComments) return { ok: false, code: 1, stderr: this.refuseComments };
-      const field = args.find((arg, i) => args[i - 1] === "-f" && arg.startsWith("body="));
-      expect(field, "a comment is posted with its body as a string field").toBeDefined();
-      const comment = this.comment(pr, this.login, field!.slice("body=".length));
+      const body = field("body");
+      expect(body, "a comment is posted with its body as a string field").toBeDefined();
+      const comment = this.comment(pr, this.login, body!);
       return ok({ id: comment.id, user: identity(this.login), body: comment.body, created_at: comment.at, html_url: `https://github.test/${pr.repo}/pull/${pr.number}#issuecomment-${comment.id}` });
     }
     if (url.pathname === "/user") return ok(identity(this.login));
@@ -231,10 +235,8 @@ class FakeGitHub {
       }))));
     }
     if (url.pathname === "/search/issues") {
-      const q = url.searchParams.get("q") ?? "";
-      const terms = q.split(/\s+/).filter(Boolean);
-      const items = this.prs.filter((pr) => terms.every((term) => this.matches(pr, term)));
-      return ok({ total_count: items.length, incomplete_results: false, items: paged(items).map((pr) => ({
+      const items = this.searchResults(url.searchParams.get("q") ?? "");
+      return ok({ total_count: items.length, incomplete_results: false, items: items.slice((page - 1) * 100, page * 100).map((pr) => ({
         number: pr.number,
         html_url: `https://github.test/${pr.repo}/pull/${pr.number}`,
         repository_url: `https://api.github.test/repos/${pr.repo}`,
@@ -343,6 +345,24 @@ class FakeGitHub {
       return ok({ permission, role_name: role, user: identity(m[2]) });
     }
     return { ok: false, code: 1, stderr: `gh: unexpected path ${path} (HTTP 404)` };
+  }
+
+  /** What GitHub search finds for a query, in the order it returns them; both REST and GraphQL return at most the first 1,000. */
+  searchResults(q: string): FakePr[] {
+    const terms = q.split(/\s+/).filter(Boolean);
+    return this.prs.filter((pr) => terms.every((term) => this.matches(pr, term)));
+  }
+
+  private graphqlSearch(query: string, q: string, after: string | undefined) {
+    expect(query).toMatch(/search\(type: ISSUE, query: \$q, first: 100, after: \$after\)/);
+    const all = this.searchResults(q);
+    const start = Number(after ?? 0);
+    const nodes = all.slice(0, 1_000).slice(start, start + 100);
+    return { data: { search: {
+      issueCount: all.length,
+      pageInfo: { hasNextPage: start + nodes.length < Math.min(all.length, 1_000), endCursor: nodes.length ? String(start + nodes.length) : null },
+      nodes: nodes.map((pr) => ({ number: pr.number, updatedAt: new Date(pr.updated).toISOString(), repository: { nameWithOwner: pr.repo } })),
+    } } };
   }
 
   private find(repo: string, number: number): FakePr | undefined {
@@ -626,7 +646,7 @@ describe("GitHub intake: review", () => {
     const idle = await h.intake.pollOnce();
     expect(idle.delivered).toBe(0);
     expect(h.queued).toHaveLength(1);
-    expect(h.github.calls.every((path) => path === "user" || path.startsWith("search/issues"))).toBe(true);
+    expect(h.github.calls.every((path) => path === "user" || path.startsWith("graphql"))).toBe(true);
   });
 
   it("fires again for a new head", async () => {
@@ -995,15 +1015,15 @@ describe("GitHub intake: polling", () => {
     const h = harness();
     h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
     const reset = Math.floor(h.github.now / 1_000) + 1_800;
-    h.github.refuse = { prefix: "search/issues", headers: { "retry-after": "120", "x-ratelimit-resource": "search", "x-ratelimit-remaining": "25", "x-ratelimit-reset": String(reset) } };
+    h.github.refuse = { prefix: "graphql", headers: { "retry-after": "120", "x-ratelimit-resource": "search", "x-ratelimit-remaining": "25", "x-ratelimit-reset": String(reset) } };
     await h.intake.pollOnce();
     // 120 s stated, plus half of the spread of the 90 s interval.
     expect(h.intake.status()).toMatchObject({
       state: "rate_limited", nextPollInMs: 129_000,
-      lastRateLimit: { call: "gh api search/issues", status: 403, retryAfter: 120, resource: "search", remaining: 25, reset, at: h.github.now, waitMs: 129_000 },
+      lastRateLimit: { call: "gh api graphql", status: 403, retryAfter: 120, resource: "search", remaining: 25, reset, at: h.github.now, waitMs: 129_000 },
     });
     const line = h.logs.filter((entry) => entry.startsWith("[github-intake] rate_limited: "));
-    expect(line).toEqual([expect.stringContaining(`gh api search/issues http=403 retry-after=120 resource=search remaining=25 reset=${new Date(reset * 1_000).toISOString()} wait=129s`)]);
+    expect(line).toEqual([expect.stringContaining(`gh api graphql http=403 retry-after=120 resource=search remaining=25 reset=${new Date(reset * 1_000).toISOString()} wait=129s`)]);
     expect(line[0]).not.toMatch(/review-requested|henry-bot/);
 
     // A second refusal with the same stated time waits the same, not longer.
@@ -1023,7 +1043,7 @@ describe("GitHub intake: polling", () => {
       const h = harness();
       const polls = () => h.github.calls.filter((call) => call === "user").length;
       h.intake.start(60_000);
-      h.github.refuse = { prefix: "search/issues", headers: { "retry-after": "600" } };
+      h.github.refuse = { prefix: "graphql", headers: { "retry-after": "600" } };
       await h.intake.pollOnce();
       expect(polls()).toBe(1);
       expect(h.intake.status().nextPollInMs).toBe(609_000);
@@ -1049,16 +1069,81 @@ describe("GitHub intake: polling", () => {
     expect(() => githubIntakeConfigFromEnv({ ...on, OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS: "ten" })).toThrow(/OMB_GITHUB_INTAKE_SEARCH_GAP_SECONDS must be a whole number of seconds/);
   });
 
+  it("finds through GraphQL exactly the pull requests REST search finds on the same data, past 300 results", async () => {
+    const h = harness({ scope: "organization" });
+    h.github.repos = [{ full_name: "acme/app", push: true }, { full_name: "acme/api", push: true }, { full_name: "beta/web", push: false }];
+    let number = 1;
+    for (let i = 0; i < 320; i++) h.github.pr({ repo: i % 2 ? "acme/app" : "acme/api", number: number++, draft: i % 40 === 0, reviews: [{ user: "henry-bot", commit: "f".repeat(40), state: "COMMENTED" }] });
+    h.github.pr({ repo: "acme/app", number: number++, requested: ["henry-bot"] });
+    h.github.pr({ repo: "beta/web", number: number++, requested: ["henry-bot"] });
+    h.github.pr({ repo: "beta/web", number: number++, draft: true, assignees: ["henry-bot"] });
+    h.github.pr({ repo: "beta/web", number: number++ });
+    h.github.pr({ repo: "acme/api", number: number++, open: false, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    const read = new Set(h.github.calls.flatMap((call) => /^repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(call) ? [call.replace(/^repos\//, "").replace("/pulls/", "#")] : []));
+
+    const rest = new Set<string>();
+    const queries = ["review-requested:henry-bot", "draft:false reviewed-by:henry-bot", "assignee:henry-bot", "draft:false org:acme"];
+    for (const query of queries) {
+      for (let page = 1; ; page++) {
+        const reply = await h.github.gh(["api", `search/issues?q=${encodeURIComponent(`is:pr is:open archived:false ${query}`)}&per_page=100&page=${page}`]);
+        const { items } = JSON.parse(reply.ok ? reply.stdout : "{}") as { items: Array<{ number: number; repository_url: string }> };
+        for (const item of items) rest.add(`${item.repository_url.split("/repos/")[1]}#${item.number}`);
+        if (items.length < 100) break;
+      }
+    }
+    expect(rest.size).toBeGreaterThan(300);
+    expect([...read].sort()).toEqual([...rest].sort());
+    expect(h.github.calls.filter((call) => call.startsWith("graphql")).map((call) => call.split("&after=")[1])).toEqual(["", "", "100", "200", "300", "", "", "100", "200", "300"]);
+  });
+
+  it("logs a search GitHub cuts off at 1,000 results instead of dropping the rest silently", async () => {
+    const github = new FakeGitHub();
+    for (let i = 1; i <= 1_050; i++) github.pr({ repo: "acme/app", number: i, requested: ["henry-bot"] });
+    const logs: string[] = [];
+    const api = async <T>(path: string, schema: z.ZodType<T>, flags: readonly string[]): Promise<T> => {
+      const reply = await github.gh(["api", ...flags, path]);
+      return schema.parse(JSON.parse(reply.ok ? reply.stdout : "null"));
+    };
+    const hits = await searchPullRequests(api, "is:pr is:open review-requested:henry-bot", "requested", async (search) => search(), (line) => logs.push(line));
+    expect(hits).toHaveLength(1_000);
+    expect(new Set(hits.map((hit) => hit.number)).size).toBe(1_000);
+    expect(logs).toEqual(["[github-intake] the requested search found 1050 pull requests and returned 1000; the rest are not candidates"]);
+    expect(github.calls.filter((call) => call.startsWith("graphql"))).toHaveLength(10);
+
+    logs.length = 0;
+    expect(await searchPullRequests(api, "is:pr is:open assignee:henry-bot", "assigned", async (search) => search(), (line) => logs.push(line))).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it("a GraphQL search refused for the primary limit, with no requests remaining, waits until GitHub's reset", async () => {
+    const h = harness();
+    h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    const date = h.github.now;
+    const reset = Math.floor(date / 1_000) + 900;
+    const intake = new GithubIntake({ ...h.intakeOptions, gh: async (args) => args.at(-1) === "graphql"
+      ? { ok: false, code: 1, stderr: "GraphQL: API rate limit already exceeded for user ID 12.", status: 200,
+        headers: { date: new Date(date).toUTCString(), "x-ratelimit-resource": "graphql", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) } }
+      : h.github.gh(args) });
+    await intake.pollOnce();
+    expect(intake.status()).toMatchObject({
+      state: "rate_limited", nextPollInMs: 900_000 + 9_000,
+      lastRateLimit: { call: "gh api graphql", status: 200, resource: "graphql", remaining: 0, reset },
+    });
+    expect(h.logs.at(-1)).toMatch(/^\[github-intake\] rate_limited: gh api graphql http=200 retry-after=- resource=graphql remaining=0 reset=\S+Z wait=909s: gh api graphql: GraphQL: API rate limit already exceeded/);
+    expect(h.queued).toHaveLength(0);
+  });
+
   it("spaces every search of a poll, page by page and query by query, and nothing else", async () => {
     const h = harness();
-    for (let i = 0; i < 100; i++) h.github.pr({ repo: "acme/app", number: 100 + i, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
-    const searches: Array<{ at: number; query: string; page: string }> = [];
+    for (let i = 0; i < 150; i++) h.github.pr({ repo: "acme/app", number: 100 + i, reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
+    const searches: Array<{ at: number; query: string; page: number }> = [];
     const sleeps: number[] = [];
     const intake = new GithubIntake({
       ...h.intakeOptions,
       gh: async (args) => {
-        const url = new URL(args.at(-1)!, "https://api.github.test/");
-        if (url.pathname === "/search/issues") searches.push({ at: h.github.now, query: url.searchParams.get("q")!.split(" ").at(-1)!, page: url.searchParams.get("page")! });
+        const field = (name: string) => args.find((arg, i) => args[i - 1] === "-f" && arg.startsWith(`${name}=`))?.slice(name.length + 1);
+        if (args.at(-1) === "graphql") searches.push({ at: h.github.now, query: field("q")!.split(" ").at(-1)!, page: Number(field("after") ?? 0) / 100 + 1 });
         return h.github.gh(args);
       },
       sleep: async (ms) => { sleeps.push(ms); h.github.advance(ms); },
@@ -1098,10 +1183,10 @@ describe("GitHub intake: polling", () => {
     const intake = new GithubIntake({ ...h.intakeOptions, sleep: () => paused });
     const poll = intake.pollOnce();
     await vi.waitFor(() => expect(h.events().map((event) => event.kind)).toEqual(["deployment"]));
-    expect(h.github.calls.filter((call) => call.startsWith("search/issues"))).toHaveLength(1);
+    expect(h.github.calls.filter((call) => call.startsWith("graphql"))).toHaveLength(1);
     release();
     await expect(poll).resolves.toMatchObject({ state: "ok", delivered: 1 });
-    expect(h.github.calls.filter((call) => call.startsWith("search/issues"))).toHaveLength(3);
+    expect(h.github.calls.filter((call) => call.startsWith("graphql"))).toHaveLength(3);
   });
 
   it("a poll that pauses between its searches keeps the interval after it and answers its status meanwhile", async () => {
@@ -1110,7 +1195,7 @@ describe("GitHub intake: polling", () => {
       const h = harness();
       const intake = new GithubIntake({ ...h.intakeOptions, sleep: undefined });
       const polls = () => h.github.calls.filter((call) => call === "user").length;
-      const searches = () => h.github.calls.filter((call) => call.startsWith("search/issues")).length;
+      const searches = () => h.github.calls.filter((call) => call.startsWith("graphql")).length;
       intake.start(0);
       await vi.advanceTimersByTimeAsync(5_000);
       expect([polls(), searches()]).toEqual([1, 1]);
@@ -1141,7 +1226,7 @@ describe("GitHub intake: polling", () => {
 
   it("without a stated time never waits past the cap, at any number of refusals", async () => {
     const h = harness();
-    h.github.refuse = { prefix: "search/issues", headers: {} };
+    h.github.refuse = { prefix: "graphql", headers: {} };
     const waits: number[] = [];
     for (let i = 0; i < 8; i++) {
       await h.intake.pollOnce();
@@ -1149,7 +1234,7 @@ describe("GitHub intake: polling", () => {
     }
     expect(Math.max(...waits)).toBeLessThanOrEqual(PACE_CAP_MS);
     expect(waits.at(-1)).toBe(Math.round(PACE_CAP_MS * (1 - PACE_SPREAD / 2)));
-    expect(h.intake.status().lastRateLimit).toMatchObject({ call: "gh api search/issues", status: 403 });
+    expect(h.intake.status().lastRateLimit).toMatchObject({ call: "gh api graphql", status: 403 });
     expect(h.intake.status().lastRateLimit).not.toHaveProperty("retryAfter");
   });
 
@@ -2775,10 +2860,10 @@ describe("GitHub intake: a deployment the account must approve", () => {
     h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
     await h.intake.pollOnce();
     h.github.deployments.push({ ...RELEASE });
-    h.github.failing = "search/issues";
+    h.github.failing = "graphql";
     await h.intake.pollOnce();
     expect(h.events().map((event) => event.kind)).toEqual(["review", "deployment"]);
-    expect(h.intake.status()).toMatchObject({ state: "error", lastError: expect.stringMatching(/search\/issues/) });
+    expect(h.intake.status()).toMatchObject({ state: "error", lastError: expect.stringMatching(/gh api graphql/) });
     // The failed search keeps what earlier polls settled: an idle poll after it fetches no pull request.
     h.github.failing = null;
     h.github.calls.length = 0;
