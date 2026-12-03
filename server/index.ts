@@ -6574,6 +6574,11 @@ function syncRoutineRunToSource(run: RoutineRun): string | null {
   const told = ["waiting", "completed", "failed", "missed"].includes(run.status) && !quiet;
   const card = existing || run.target === "room-goal" || (told && run.threadId !== sourceThreadId && !automationReports.speaksFor(run)) ? routineRunCard(run) : null;
   const statusChanged = card !== null && existing?.routineRun?.status !== run.status && !quiet;
+  // Before the card: a stop between the two leaves no card, which the next start delivers again.
+  if (statusChanged && ["waiting", "completed", "failed", "missed"].includes(run.status)) {
+    if (source.group) store.patchGroup(source.group.id, { unread: true });
+    else store.patchTask(source.bot.id, sourceThreadId, { unread: true });
+  }
   if (existing && card) {
     store.patchMessage(sourceThreadId, existing.id, { text: routineRunFallbackText(card), routineRun: card });
   } else if (card) {
@@ -6596,10 +6601,6 @@ function syncRoutineRunToSource(run: RoutineRun): string | null {
     }
   }
 
-  if (statusChanged && ["waiting", "completed", "failed", "missed"].includes(run.status)) {
-    if (source.group) store.patchGroup(source.group.id, { unread: true });
-    else store.patchTask(source.bot.id, sourceThreadId, { unread: true });
-  }
   return sourceThreadId;
 }
 
