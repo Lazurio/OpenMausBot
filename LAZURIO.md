@@ -462,10 +462,10 @@ that the server starts no browser or agent-browser process.
   The gateway's sign-in keeps the whole address too. An id the app does not
   know opens the app with its notice that the conversation is gone, and an
   address that names no conversation opens the app on `/`; neither is an
-  error page. Buddy links a bot to its work with it: Delegace builds the
-  link from the `threadId` that `openmausbot run … --json` prints and the
-  MausBot origin of the Environment where the bot runs (LazurioPlatform
-  `src/buddy/delegace`). `src/lib/thread-refs.ts` (the address),
+  error page. A link to a bot's work is built from the `threadId` that
+  `openmausbot run … --json` prints and the MausBot origin of the
+  Environment where the bot runs (Buddy GEN3's Delegace built it so; it has
+  left LazurioPlatform). `src/lib/thread-refs.ts` (the address),
   `src/hooks/use-external-chat-links.ts` (opening it) and
   `src/lib/phone-pairing.ts` (`pairedDestination`); see
   [`docs/headless-cli.md`](docs/headless-cli.md#run-and-wait).
