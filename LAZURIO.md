@@ -64,8 +64,8 @@ builds them.
    signed-out engine links to the Launchpad Settings
    ([Engine sign-in](#engine-sign-in)). AI accounts come from there too:
    in Henry's Environment its own account paid for by the Organization
-   (0169, amended 2026-12-06), which the Organization's AI pool carries
-   where the Organization has that add-on (0181 and 0209).
+   (0169). The responsible user signs in directly. Only one AI account
+   can be active in the Environment at a time (0181).
 4. **One browser; a bot works in its own tabs.** The Environment has one
    browser (one Chromium with one profile, DevTools on `127.0.0.1:9222`).
    A bot opens its own tabs in it through Lazurio's `agent-browser`, as a T3
@@ -183,30 +183,11 @@ upstream's card with its own CLI command, run on the Environment's machine;
 ACP's native `authenticate` for them is that same CLI login, not a
 credential MausBot holds.
 
-**Codex on the Environment's own AI (decided on 2026-10-21, the Organization
-Admin).** Where the Organization has the AI pool or gateway add-on (0181,
-amended 2026-12-06), Lazurio Machines configure Codex for it in its system layer, `/etc/codex/config.toml`: a model provider that
-needs no OpenAI sign-in and, for a gateway, its one model. Codex then needs no
-ChatGPT login, and Lazurio's T3 Code reads it so. MausBot asks Codex the same
-way, on the app-server it already asks for the account at every engine check:
-the effective configuration (`config/read`, whose `origins` name the layer of
-each value) and the account (`account/read`, `requiresOpenaiAuth`). When the
-system layer sets a provider other than `openai` that needs no OpenAI sign-in,
-Codex counts as signed in and shows no sign-in card; a bare model id goes
-without `modelProvider`, so Codex uses its configured provider for turns,
-resumed threads and background calls; and the configuration's `model` is
-Codex's default, so new bots default to Codex with it. A provider set anywhere
-else (the person's own `~/.codex/config.toml`, a project's `.codex`, a flag),
-`openai` and an answer MausBot cannot read keep upstream's routing: a bare id
-is an official model and goes to `openai`, so a local provider such as oMLX
-never takes an official model. Visitors of a public Environment keep every
-MausBot feature, routines included; the provider's spending cap is the
-backstop. The Lazurio side is `server/drivers/lazurio-codex-environment.ts`
-with hooks in the Codex driver, its catalog and its account read;
-`server/drivers/lazurio-codex-environment.test.ts` and
-`server/lazurio-codex-environment.e2e.test.ts` cover that layer, an `openai`
-provider with and without a login, an unreadable configuration and a local
-provider in `~/.codex/config.toml`.
+**Codex sign-in.** Check the official CLI login before running work. When
+a sign-in is missing or rejected, show the sign-in action. To change
+accounts, the user signs out manually and signs in again. A bare model ID
+selects the official provider for new turns, resumed threads and background
+calls. The account check does not change conversations or credentials.
 
 The person's language comes from the shell's document, `lazurio.shell.v1` at
 `/.lazurio/shell.json` on this origin (`locale`; Czech unless the profile is
