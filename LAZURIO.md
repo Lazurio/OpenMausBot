@@ -62,10 +62,15 @@ builds them.
    switches, MCP registries, keys, saved logins or accounts per bot, and holds
    no credentials of its own. Engines use the Environment's CLI logins; a
    signed-out engine links to the Launchpad Settings
-   ([Engine sign-in](#engine-sign-in)). AI accounts come from there too:
-   in Henry's Environment its own account paid for by the Organization
-   (0169). The responsible user signs in directly. Only one AI account
-   can be active in the Environment at a time (0181).
+   ([Engine sign-in](#engine-sign-in)). In Henry's Environment, automations
+   stay off until the responsible user signs in directly with an account
+   the Organization pays for and the provider allows for unattended use
+   (0169). Each Environment allows one signed-in account per permitted
+   provider (0181). Where all three are allowed, one Claude account, one
+   Codex account and one Antigravity account can be signed in at the same
+   time. To switch accounts, the user manually signs out of that provider
+   alone, then signs in with the other account. The other providers stay
+   signed in. Bots never switch accounts automatically.
 4. **One browser; a bot works in its own tabs.** The Environment has one
    browser (one Chromium with one profile, DevTools on `127.0.0.1:9222`).
    A bot opens its own tabs in it through Lazurio's `agent-browser`, as a T3
@@ -184,8 +189,7 @@ ACP's native `authenticate` for them is that same CLI login, not a
 credential MausBot holds.
 
 **Codex sign-in.** Check the official CLI login before running work. When
-a sign-in is missing or rejected, show the sign-in action. To change
-accounts, the user signs out manually and signs in again. A bare model ID
+a sign-in is missing or rejected, show the sign-in action. A bare model ID
 selects the official provider for new turns, resumed threads and background
 calls. The account check does not change conversations or credentials.
 
