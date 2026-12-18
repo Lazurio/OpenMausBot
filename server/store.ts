@@ -25,9 +25,7 @@ import { REMOVED_COMPUTER_DRIVER, type ComputerEngineMove } from "./computer-eng
 import type { TeamSetupRequest, TeamSetupResult } from "../shared/team-setup.ts";
 import type { GroupGoalRunCardData } from "../shared/group-goal-run.ts";
 import { isMentionBoundary, isMentionNameContinuation } from "../shared/mention-boundary.ts";
-import { handedStateUsable, isContextMessage, type HandedState } from "./delta-context.ts";
-import type { OwnedDataDirLease } from "./data-dir-lease.ts";
-import { sameCodexHistory, type CodexContinuation } from "./lazurio-codex-continuation.ts";
+import type { HandedState } from "./delta-context.ts";
 import type { AgentPart, PartPair, RoomPart } from "./package-parts.ts";
 import type {
   BotActivity, GroupDefaultResponder, GroupTask as GroupTaskRecord,
@@ -1716,37 +1714,6 @@ export class Store {
       this.emit({ type: "bot", botId: bot.id });
     }
     return moves;
-  }
-
-  /** Offline maintenance only, under the exclusive data directory lease. Never fork or submit a turn here. */
-  adoptCodexFork(lease: OwnedDataDirLease, botId: string, threadId: string, continuation: CodexContinuation): boolean {
-    if (lease.ownerPid !== process.pid || lease.delegated || this.driverKindOf("codex") !== "codex") return false;
-    const bot = this.bot(botId);
-    const task = this.taskByThread(botId, threadId);
-    if (!bot || !task || bot.busy || task.busy || task.rewound || task.routineRunId ||
-        (task.modelSelection ?? bot.modelSelection).instanceId !== "codex" ||
-        task.lastInstanceId !== "codex" || !sameCodexHistory(continuation)) return false;
-
-    const { source, fork } = continuation;
-    const handed = task.handedMessages?.codex;
-    if (task.resumeCursors.codex !== source.id || !handed || handed.session !== source.id ||
-        (bot.threadId === threadId && bot.resumeCursors.codex !== source.id)) return false;
-    const order = this.activePath(threadId).filter(isContextMessage).map(message => message.id);
-    if (!order.length || !handedStateUsable(handed, source.id, order) ||
-        handed.ids.some(id => !order.includes(id)) || (!handed.through && !handed.ids.length)) return false;
-    const conflicts = (cursors: Record<string, unknown>, target: boolean) => Object.entries(cursors).some(
-      ([key, value]) => value === fork.id || (value === source.id && !(target && key === "codex")),
-    );
-    if (this.bots.some(other => conflicts(other.resumeCursors, other === bot && bot.threadId === threadId) ||
-        other.tasks?.some(t => conflicts(t.resumeCursors, t === task)))) return false;
-
-    this.commitBotChange(bot, "the verified Codex continuation", () => {
-      task.resumeCursors.codex = fork.id;
-      handed.session = fork.id;
-      if (bot.threadId === threadId) bot.resumeCursors.codex = fork.id;
-    });
-    this.emit({ type: "bot", botId });
-    return true;
   }
 
   setResumeCursor(botId: string, instanceId: string, cursor: unknown, threadId?: string) {
