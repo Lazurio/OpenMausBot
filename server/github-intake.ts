@@ -24,7 +24,7 @@ import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./gi
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
 import { INTAKE_WEBHOOK_PROMPT, QA_INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
-import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, recoveryLead, recoveryNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
+import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, qaRecoveryLead, recoveryLead, recoveryNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
 import { assignmentFacts, assignmentRefusal, latestAssignment, endedCompletion, handoffOf, independentlyApproved, ownPullRequest, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
 import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, login, reviewPlan, reviewsSchema, type ReviewDelivery, type ReviewReads } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
@@ -515,7 +515,11 @@ export class GithubIntake {
     if (!pr.draft && assigned && this.config.assignmentHandoff) {
       const handoff = await this.assignment(repo, number, pr, account, bot, summary, deferred);
       // One completion owner: a review the assignment still needs goes first, then its completion.
-      if (handoff === "review") roles = new Set([...candidate.roles, "assignment_review"]);
+      if (handoff === "review" && this.config.qaAccountId) {
+        const lead = `Completion of head ${head} needs independent code approval.`;
+        const body = `${lead} Request a code reviewer. This account tests changes and cannot provide that approval.\n\n— ${this.config.persona ?? bot.name.trim()}`;
+        await this.tellOnce(repo, number, head, account, "publish", { key: `approval-needed:${repo}#${number}@${head}`, lead, body, what: "independent approval is needed" });
+      } else if (handoff === "review") roles = new Set([...candidate.roles, "assignment_review"]);
       else if (handoff !== null) return handoff;
     }
     let done = true;
@@ -605,15 +609,14 @@ export class GithubIntake {
       });
     }
     const categories = attemptCategories(attempt, Boolean(blocked), (n) => this.latestRecord(attemptKey(delivery.key, n)), this.options.runState);
-    if (this.config.qaAccountId) {
-      this.recovery(record, work.deferred, `No QA report for this head after ${attempt} attempts. Check worker receipts and the test station.`, attempt);
-      const lead = `No QA report for head ${head}`;
-      const body = `${lead} after ${attempt} attempts. Check the test station and request QA again.\n\n— ${this.config.persona ?? bot.name.trim()}`;
-      await this.tellOnce(repo, number, head, account, "review", { key: `qa-notice:${repo}#${number}@${head}`, lead, body, what: "QA evidence is missing" });
-      return true;
-    }
-    this.recovery(record, work.deferred, `Native review run ${receipt?.status ?? "unavailable"} (${categories.at(-1)}) after ${attempt} of ${attempts} attempts; no current-head GitHub verdict. Inspect worker/delegation receipts before recovering this review.`, attempt);
-    await this.tellOnce(repo, number, head, account, "review", endedReview(repo, number, head, recoveryNotice(head, this.config.persona ?? bot.name.trim(), categories, { escalate: this.config.escalate, blocked, earlierBlocked: notes.earlierBlocked })));
+    const qa = Boolean(this.config.qaAccountId);
+    const reason = qa ? `No QA report for this head after ${attempt} attempts. Check worker receipts and the test station.`
+      : `Native review run ${receipt?.status ?? "unavailable"} (${categories.at(-1)}) after ${attempt} of ${attempts} attempts; no current-head GitHub verdict. Inspect worker/delegation receipts before recovering this review.`;
+    this.recovery(record, work.deferred, reason, attempt);
+    const body = recoveryNotice(head, this.config.persona ?? bot.name.trim(), categories, { qa, escalate: this.config.escalate, blocked, earlierBlocked: notes.earlierBlocked });
+    await this.tellOnce(repo, number, head, account, "review", qa
+      ? { key: `qa-notice:${repo}#${number}@${head}`, lead: qaRecoveryLead(head), body, what: "QA evidence is missing" }
+      : endedReview(repo, number, head, body));
     return true;
   }
 
