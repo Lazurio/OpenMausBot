@@ -23,7 +23,7 @@ import { searchPullRequests, type SearchHit } from "./github-intake-search.ts";
 import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./github-intake-config.ts";
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
-import { INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
+import { INTAKE_WEBHOOK_PROMPT, QA_INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
 import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, recoveryLead, recoveryNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
 import { assignmentFacts, assignmentRefusal, latestAssignment, endedCompletion, handoffOf, independentlyApproved, ownPullRequest, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
 import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, login, reviewPlan, reviewsSchema, type ReviewDelivery, type ReviewReads } from "./github-intake-review.ts";
@@ -373,6 +373,7 @@ export class GithubIntake {
       const user = await this.api("user", userSchema);
       account = user.login;
       this.accountId = user.id;
+      if (this.config.qaAccountId && user.id !== this.config.qaAccountId) return finish("error", "GitHub account does not match the configured QA account");
       if (this.config.assignmentHandoff && !user.id) return finish("error", "GitHub did not identify the assignment recipient by immutable account id");
     } catch (error) {
       if (error instanceof GhError && error.kind === "missing") return finish("gh_missing", "the gh CLI is not installed or not on PATH");
@@ -394,7 +395,7 @@ export class GithubIntake {
 
     const settled = new Map<string, string>();
     await Promise.all([approving, ...(candidates ?? []).map(async (candidate) => {
-      const signature = `${DECISIONS}|${candidate.updatedAt}|${[...candidate.roles].sort().join(",")}|`;
+      const signature = `${this.config.qaAccountId ? `qa:${this.config.qaAccountId}:` : ""}${DECISIONS}|${candidate.updatedAt}|${[...candidate.roles].sort().join(",")}|`;
       const key = repoKey(candidate.repo, candidate.number);
       const prior = this.state.settled[key];
       const resettleMs = (this.config.resettleMinutes ?? INTAKE_DEFAULTS.resettleMinutes) * 60_000;
@@ -530,6 +531,7 @@ export class GithubIntake {
         const reads = this.headReads(repo, number, head);
         const reviews = reads.reviews;
         const plan = await reviewPlan(reads, { repository: repo, number, head, author, roles, records: this.state.records,
+          qaComments: this.config.qaAccountId ? () => this.pages(`repos/${repo}/issues/${number}/comments`, commentsSchema, true) : undefined,
           account: { login: account, id: this.accountId }, requestedReviewers: pr.requested_reviewers ?? [],
         });
         if (plan.action === "answered") {
@@ -603,6 +605,13 @@ export class GithubIntake {
       });
     }
     const categories = attemptCategories(attempt, Boolean(blocked), (n) => this.latestRecord(attemptKey(delivery.key, n)), this.options.runState);
+    if (this.config.qaAccountId) {
+      this.recovery(record, work.deferred, `No QA report for this head after ${attempt} attempts. Check worker receipts and the test station.`, attempt);
+      const lead = `No QA report for head ${head}`;
+      const body = `${lead} after ${attempt} attempts. Check the test station and request QA again.\n\n— ${this.config.persona ?? bot.name.trim()}`;
+      await this.tellOnce(repo, number, head, account, "review", { key: `qa-notice:${repo}#${number}@${head}`, lead, body, what: "QA evidence is missing" });
+      return true;
+    }
     this.recovery(record, work.deferred, `Native review run ${receipt?.status ?? "unavailable"} (${categories.at(-1)}) after ${attempt} of ${attempts} attempts; no current-head GitHub verdict. Inspect worker/delegation receipts before recovering this review.`, attempt);
     await this.tellOnce(repo, number, head, account, "review", endedReview(repo, number, head, recoveryNotice(head, this.config.persona ?? bot.name.trim(), categories, { escalate: this.config.escalate, blocked, earlierBlocked: notes.earlierBlocked })));
     return true;
@@ -825,7 +834,7 @@ export class GithubIntake {
   private payload(kind: IntakeKind, reason: string, account: string, repo: string, pr: z.output<typeof pullSchema>, requester: string): Record<string, JsonValue> {
     return {
       source: "lazurio-github-intake",
-      kind,
+      kind: kind === "review" && this.config.qaAccountId ? "qa" : kind,
       reason,
       account,
       repository: repo,
@@ -896,11 +905,12 @@ export class GithubIntake {
   }
 
   private webhook(botId: string): WebhookTrigger {
+    const prompt = this.config.qaAccountId ? QA_INTAKE_WEBHOOK_PROMPT : INTAKE_WEBHOOK_PROMPT;
     let hook = this.findWebhook();
     if (!hook) {
       hook = this.options.webhooks.create({
         name: INTAKE_WEBHOOK_NAME,
-        prompt: INTAKE_WEBHOOK_PROMPT,
+        prompt,
         botId,
         eventTypes: [...INTAKE_EVENT_TYPES],
         maxPendingRuns: INTAKE_MAX_PENDING_RUNS,
@@ -915,8 +925,11 @@ export class GithubIntake {
     if (!INTAKE_EVENT_TYPES.every((type) => hook!.eventTypes?.includes(type))) {
       hook = this.options.webhooks.update(hook.id, { eventTypes: [...new Set([...(hook.eventTypes ?? []), ...INTAKE_EVENT_TYPES])] }) ?? hook;
     }
-    if (SHIPPED_INTAKE_WEBHOOK_PROMPTS.includes(hook.prompt)) {
-      hook = this.options.webhooks.update(hook.id, { prompt: INTAKE_WEBHOOK_PROMPT }) ?? hook;
+    if (hook.prompt !== prompt && [INTAKE_WEBHOOK_PROMPT, QA_INTAKE_WEBHOOK_PROMPT, ...SHIPPED_INTAKE_WEBHOOK_PROMPTS].includes(hook.prompt)) {
+      hook = this.options.webhooks.update(hook.id, { prompt }) ?? hook;
+    }
+    if (this.config.qaAccountId && hook.prompt !== prompt) {
+      throw new Error("Advisory QA needs the managed GitHub intake instructions. Check the custom webhook prompt.");
     }
     if (this.state.webhookId !== hook.id) {
       this.state.webhookId = hook.id;

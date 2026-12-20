@@ -33,6 +33,8 @@ export interface GithubIntakeConfig {
   escalate?: string;
   /** The persona's name the intake's own comments name and sign with (OMB_GITHUB_INTAKE_PERSONA); absent means the target bot's name. */
   persona?: string;
+  /** When set, only this GitHub account may run the intake and its review work is advisory QA. */
+  qaAccountId?: number;
 }
 
 type Bounded = "intervalSeconds" | "reviewAttempts" | "runIdleMinutes" | "runMaxMinutes" | "resettleMinutes" | "searchGapSeconds";
@@ -95,10 +97,12 @@ export function githubIntakeConfigFromEnv(env: NodeJS.ProcessEnv = process.env):
   if (escalate && !OWNER.test(escalate.toLowerCase())) throw new Error(`OMB_GITHUB_INTAKE_ESCALATE: "${escalate}" is not a GitHub login`);
   const persona = (env.OMB_GITHUB_INTAKE_PERSONA ?? "").trim();
   if (persona && !PERSONA.test(persona)) throw new Error(`OMB_GITHUB_INTAKE_PERSONA must be a name of at most 60 characters on one line, got "${persona}"`);
+  const qaId = (env.OMB_GITHUB_INTAKE_QA_ACCOUNT_ID ?? "").trim();
+  if (qaId && (!/^[1-9]\d*$/.test(qaId) || !Number.isSafeInteger(Number(qaId)))) throw new Error("OMB_GITHUB_INTAKE_QA_ACCOUNT_ID must be a positive GitHub user id");
   const limits = Object.fromEntries((["reviewAttempts", "runIdleMinutes", "runMaxMinutes", "resettleMinutes", "searchGapSeconds"] as const)
     .flatMap((field) => { const value = bounded(env, field); return value === undefined ? [] : [[field, value]]; }));
   return {
-    bot, scope, owners, exclude, intervalMs: seconds * 1_000, ...limits, ...(escalate ? { escalate } : {}), ...(persona ? { persona } : {}),
+    bot, scope, owners, exclude, ...(qaId ? { qaAccountId: Number(qaId) } : {}), intervalMs: seconds * 1_000, ...limits, ...(escalate ? { escalate } : {}), ...(persona ? { persona } : {}),
     ...(ghPath ? { ghPath } : {}), ...(assignmentHandoff ? { assignmentHandoff } : {}), ...(deployments.length ? { deployments } : {}),
   };
 }

@@ -40,6 +40,11 @@ describe("the Lazurio Steward team package", () => {
     }
   });
 
+  it("passes advisory QA to each worker and accepts evidence without a review", () => {
+    expect(brief).toContain('Advisory QA (kind "qa")');
+    for (const agent of pkg.agents) expect(agent.soul).toContain('kind "qa"');
+  });
+
   it("blocks only real defects and reports every finding in one review on GitHub", () => {
     expect(brief).toContain("REQUEST_CHANGES is for a real defect");
     expect(brief).toContain("approve and write it in the review as non-blocking");
