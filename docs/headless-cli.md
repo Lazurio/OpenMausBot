@@ -1,5 +1,10 @@
 # Run OpenMausBot from scripts and CI
 
+> **In a Lazurio Environment**, use the CLI from the
+> [installed release](operations/lazurio-fork-release.md#how-machines-consume-a-release).
+> Skip the upstream installation, server startup and engine setup below.
+> Follow the [Environment sign-in instructions](../LAZURIO.md#engine-sign-in).
+
 The `openmausbot` command can drive a running workspace without a screen: set
 up a team from a file, give a bot a job, wait until it and every teammate it
 asked are done, and keep what they made. It works against the server on this
@@ -136,6 +141,9 @@ it with `sendId` and `since`). A browser opens that conversation at
 with its bot once the bots have loaded, a browser that still has to pair keeps
 the address through the pairing, and an id the app does not know opens the
 app with its notice that the conversation is gone.
+
+In Lazurio, use the [MausBot web address of the bot's Environment](../LAZURIO.md#conversation-links).
+The [upstream desktop links](desktop-chat-links.md) open in the desktop app.
 
 `wait TARGET` takes the same options. If nothing is running it returns at
 once with exit 0. `--for turn` waits only for the conversation's own turn.

@@ -1,3 +1,8 @@
+> **Using Lazurio?** Open MausBot from your Environment. Machines installs and
+> updates the [Lazurio distribution](LAZURIO.md#in-a-lazurio-environment)
+> from a [verified Linux x64 archive](docs/operations/lazurio-fork-release.md#how-machines-consume-a-release).
+> The desktop downloads and public npm package below are for upstream OpenMausBot.
+
 <div align="center">
 
 # OpenMausBot
@@ -295,7 +300,7 @@ See [Run OpenMausBot from scripts and CI](docs/headless-cli.md).
 
 ## Quick start
 
-**Released builds ([latest release](https://github.com/milind-soni/OpenMausBot/releases/latest)):** the harness server is embedded, so no separate server setup is required.
+**Upstream desktop builds ([latest release](https://github.com/milind-soni/OpenMausBot/releases/latest)):** the harness server is embedded, so no separate server setup is required.
 
 | | Download | Install |
 |---|---|---|
@@ -415,7 +420,7 @@ and maintenance; OpenMausBot remains free and open source.
 
 ## Run from a terminal or on a server
 
-With Node 24 or newer, install once and run:
+For upstream OpenMausBot, use Node 24 or newer and run:
 
 ```sh
 npm install -g openmausbot
@@ -459,7 +464,7 @@ AI-provider sign-in. Devices pair once with a short code. The deployment guide i
 
 [Apache License 2.0](LICENSE) © 2026 Milind Soni and OpenMausBot contributors,
 except upstream's `enterprise/`, which is source-available under its
-[own license](https://github.com/milind-soni/OpenMausBot/blob/v0.1.115/enterprise/LICENSE). Lazurio's distribution ships without that folder:
+[own license](https://github.com/milind-soni/OpenMausBot/blob/e08651f1067c8b4ecadba494d792eb8678ea15dd/enterprise/LICENSE). Lazurio's distribution ships without that folder:
 it is the open-source edition (see [LAZURIO.md](LAZURIO.md)). Details, including how contributions are signed off, are
 in [LICENSING.md](LICENSING.md).
 

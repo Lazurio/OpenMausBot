@@ -7,6 +7,11 @@
 > sign-ins, bots in their own tabs of the Environment browser) and the fork
 > contract for branches, releases and the overlay. Where the notes below
 > assume otherwise, `LAZURIO.md` wins.
+>
+> Follow the [Lazurio release runbook](docs/operations/lazurio-fork-release.md)
+> for this fork. The upstream desktop checklists and the `windows-release`
+> skill target a different publisher. Do not use them to ship or repair
+> a Lazurio installation.
 
 Before claiming a server or conversation change works, follow
 [`docs/verification/README.md`](docs/verification/README.md). Always launch an
