@@ -1,12 +1,11 @@
 # Lazurio OpenMausBot: releases
 
-Runbook for Lazurio OpenMausBot releases. The bot that owns a release
-dispatches it under the Organization Admin's account `immakermatty`, and the
-persona `agentrozjedemeai` approves it in the GitHub environment after its
-GitHub intake verified the logged inputs (the Organization Admin's decision
-of 2026-11-03 on Lazurio decision 0218, second addendum of 2026-11-01; see
-[Dispatching a release](#dispatching-a-release) and [Approval](#approval)). Plans: DEV-6632 and DEV-6673 in the
-Human and Machine Mission Control; direction: Lazurio decision 0169.
+The release owner's bot dispatches the workflow as `immakermatty`. Pablo
+(`lazurio-pablo`) independently reviews each release attempt in the GitHub
+environment. The Organization Admin designated this account on 2026-12-20.
+See [Dispatching a release](#dispatching-a-release) and [Approval](#approval).
+Plans DEV-6632 and DEV-6673 in the Human and Machine Mission Control follow
+Lazurio decision 0169.
 
 `Lazurio/OpenMausBot` distributes upstream OpenMausBot's open-source edition
 (`milind-soni/OpenMausBot`, Apache-2.0) as the headless server and web app
@@ -165,7 +164,7 @@ reports `ask-person-unavailable`; do not invent a second chat service.
 | `server: the GitHub intake tells the pull request, once per head, that its review run ended without a verdict` (issue #85) | A delivered review run that ends without a current-head verdict is `needs_recovery`, and nothing on the pull request told its author why no verdict came (Lazurio decision 0103, addendum of 2026-10-31: an intake that does not take a request says why in the pull request, once). The intake posts one conversation comment as the account, signed with the target bot's name like the team's reviews: the head the run was for, and that the author can push a new head or ask the person responsible for the persona to start the review again. One per head, kept as a `notified` record in the intake state across polls and restarts, and without that record (pruned, or the state file lost) the account's own earlier comment for the head on the pull request counts, and a conversation of 1 000 comments or more, which cannot be read completely, gets none; a comment GitHub refuses changes nothing else and a later poll posts it. The status counts the pull requests in `needs_recovery` (`needsRecovery`). The intake never starts the review again itself. To keep `server/github-intake.ts` within its line in the file-size ratchet, its `gh` runner moves unchanged into `server/github-intake-gh.ts`. Lazurio-only files (`server/github-intake*.ts`, `server/routes/github-intake.ts`, `docs/lazurio-github-intake.md`); see [`docs/lazurio-github-intake.md`](../lazurio-github-intake.md#what-the-bot-receives). Upstream-friendly apart from the Lazurio publish marker, like the intake. |
 | `server: the GitHub intake hands over a deployment the account must approve` (issue #88) | Lazurio decision 0218 (addendum of 2026-11-01) makes being a required reviewer of a GitHub Environment the third handoff between agents, and Pablo approves the releases of Lazurio lines through it. With `OMB_GITHUB_INTAKE_DEPLOYMENTS` naming exact repositories, the intake reads their runs waiting for a deployment and hands each environment the account may approve to the team once, keyed by run and environment id through the intake key and the webhook's delivery receipt. It never hands over a run the account started, drops a run that no longer waits, and reports `needs_recovery` when the native run ended while the deployment still waits. The webhook's instructions move to `server/github-intake-prompts.ts`, and an existing intake webhook gains the event type. Lazurio-only files (`server/github-intake*.ts`, `docs/lazurio-github-intake.md`); see [`docs/lazurio-github-intake.md`](../lazurio-github-intake.md#deployment-approvals). Upstream-friendly apart from the Lazurio publish marker, like the intake. |
 | `server: the GitHub intake hands over each attempt of a waiting release with the facts it is checked against` (issue #92) | Lazurio decision 0218 as the Organization Admin decided it on 2026-11-03: the release owner's bot dispatches a release line's release and the persona account approves it after checking the logged inputs. The intake hands each attempt of a waiting run over once, keyed `deployment:<repo>:<run id>:<attempt>`, with what the team checks: the workflow file, the default branch and its tip, every job of the attempt and the inputs the job `Verify source and version` logged in its first step's `env:` block. It never hands an attempt over without them, records `approved`, `rejected` or `ended` from the review whose comment starts with `Run <id> attempt <n>:`, and counts the attempts in the status. The webhook's instructions say when to approve, reject or leave a run waiting. A native approval run no longer counts as work on every pull request. To stay within the file-size ratchet, the publish-marker parser moves unchanged into `server/github-intake-marker.ts`. Lazurio-only files (`server/github-intake*.ts`, `docs/lazurio-github-intake.md`); see [`docs/lazurio-github-intake.md`](../lazurio-github-intake.md#deployment-approvals). Upstream-friendly apart from the Lazurio publish marker, like the intake. |
-| `release: one account dispatches a release and the other approves it, agents may do both` | Lazurio decision 0218, second addendum of 2026-11-01: no release mechanism of Lazurio's own. `lazurio-release.yml` stays dispatched, by Matěj's `immakermatty` (he or his agents) or Pablo's `agentrozjedemeai`, and the other account approves in `lazurio-openmausbot-release`, where both are required reviewers with `prevent_self_review`. Runbook only; see [Dispatching a release](#dispatching-a-release) and [Approval](#approval). Lazurio-only. |
+| `release: one account dispatches a release and the other approves it, agents may do both` | Lazurio decision 0218, second addendum of 2026-11-01, separates dispatch and approval in the GitHub environment with `prevent_self_review`. See [Dispatching a release](#dispatching-a-release) and [Approval](#approval) for the current accounts. Runbook only. Lazurio-only. |
 | `release: the release owner's bot dispatches a release and the persona approves it after checking the logged inputs` | The Organization Admin's decision of 2026-11-03 on Lazurio decision 0218: the bot that owns a release posts a `Release dispatch request:` comment with the exact `gh workflow run` command, dispatches it under the Organization Admin's account, and the persona approves it in `lazurio-openmausbot-release` after its GitHub intake verified the workflow, the dispatcher, the tip of `main`, green jobs and the logged inputs against the request (#92). `prevent_self_review` stays. Runbook only; see [Dispatching a release](#dispatching-a-release) and [Approval](#approval). Lazurio-only. |
 | `lazurio: use direct Codex sign-in for bots` | Decisions 0169 and 0181. Keep the official CLI login check and upstream selection for ordinary Codex models. Omit superseded changes e2db46473 and 2f5045678 when rebuilding. Verify sign-in, signed-out behavior and continuity of an existing task before rollout. |
 | `lazurio: clarify the account limit per provider` | Decision 0181. Preserve the per-provider limit and manual account switching in `LAZURIO.md` when rebuilding. Documentation only. |
@@ -321,7 +320,8 @@ Organization Admin can do these steps; the order matters.
    tags" on `refs/tags/v*-lazurio.*` (creation, update, deletion) with that
    App as the only bypass actor. Turn on immutable releases for the
    repository.
-7. **Environment.** `lazurio-openmausbot-release`: required reviewer Matěj,
+7. **Environment.** `lazurio-openmausbot-release`: required reviewers
+   `immakermatty` and `lazurio-pablo`,
    `prevent_self_review`, deployments from `main` only, variable
    `LAZURIO_OPENMAUSBOT_RELEASE_CONTROL=reviewed-v1`, variable
    `LAZURIO_RELEASE_APP_ID`, secret `LAZURIO_RELEASE_APP_PRIVATE_KEY`.
@@ -408,7 +408,7 @@ an approved device, as in every Organization.
 ## Dispatching a release
 
 The bot that owns the release dispatches it under the Organization Admin's
-account `immakermatty`, and the persona `agentrozjedemeai` approves it
+account `immakermatty`. Pablo (`lazurio-pablo`) reviews it independently
 ([Approval](#approval)). The bot may dispatch without waiting for a person
 once the pre-release tests have passed: Lazurio Fork CI green on the exact
 commit (steps 1 and 2 of [Testing before a release](#testing-before-a-release));
@@ -416,9 +416,9 @@ the release workflow then verifies the source and builds and smoke-tests the
 archive itself. Ring 0 is the canary after publishing (step 3): it gates the
 next wave of Machines, not the release.
 
-1. **The persona's own work.** If any pull request authored by
-   `agentrozjedemeai` landed between the previous release tag and
-   `source_sha`, don't dispatch: the persona never approves its own work
+1. **Check authorship.** If any pull request authored by
+   `lazurio-pablo` landed between the previous release tag and
+   `source_sha`, stop before dispatch. Pablo cannot approve his own work
    (Lazurio decision 0169 point 5), and `immakermatty` can't approve a run it
    dispatched. Stop and ask the Organization Admin, who decides how that
    release goes out.
@@ -432,14 +432,14 @@ next wave of Machines, not the release.
    gh workflow run lazurio-release.yml --repo Lazurio/OpenMausBot --ref main -f version=0.1.130-lazurio.4 -f source_sha=<40-character tip of main> -f upstream_tag=v0.1.130 -f upstream_sha=<40-character upstream tag commit>
    ```
 
-   The persona compares exactly these values with the inputs the run logged,
+   Pablo compares these exact values with the inputs the run logged,
    so the comment carries the values, not shell variables. Work them out
    with the commands below.
 3. **Dispatch** that command unchanged, with the same account, after the
    comment is posted.
-4. **Wait** for the persona's decision ([Approval](#approval)). A rejected
+4. **Wait** for Pablo's decision ([Approval](#approval)). A rejected
    run is never repeated: fix the cause and dispatch a new release with a new
-   request. A run lost to a runner failure may be re-run; the persona judges
+   request. A run lost to a runner failure may be re-run. Pablo judges
    every attempt again against the same request.
 
 Only from `main`, and only from the commit at its tip:
@@ -481,54 +481,64 @@ gh run list --repo Lazurio/OpenMausBot --workflow lazurio-release.yml --limit 1
 
 ## Approval
 
-When the first two jobs are green, the run waits in
-`lazurio-openmausbot-release`. Its required reviewers are `immakermatty` and
-`agentrozjedemeai`, with `prevent_self_review`, so the account that
-dispatched the run can't approve it and the persona does:
+When verification and the archive smoke test pass, the run waits in
+`lazurio-openmausbot-release`. Keep `immakermatty` and `lazurio-pablo` as
+the required reviewers, `prevent_self_review` enabled and deployments
+restricted to `main`. The dispatcher cannot approve the release. A PR
+approval never counts as a release decision. This applies to
+[0.1.130-lazurio.10](https://github.com/Lazurio/OpenMausBot/issues/138) too.
 
-- **The persona** gets the waiting run through its GitHub intake
-  ([docs/lazurio-github-intake.md](../lazurio-github-intake.md#deployment-approvals)),
-  with `Lazurio/OpenMausBot` in `OMB_GITHUB_INTAKE_DEPLOYMENTS`. It approves
-  only when the workflow is `lazurio-release.yml`, `immakermatty` dispatched
-  it, `head_sha` is the tip of `main`, every finished job succeeded and the
-  inputs "Verify source and version" logged equal, every one of them, the
-  request: the newest `Release dispatch request:` comment by `immakermatty`
-  on an issue of this repository, written before the run started. Inputs that
-  differ, a commit that isn't the tip or a failed job are rejected with the
-  reason; an unknown workflow, another dispatcher or a missing request leave
-  the run waiting with a comment. Every decision comment starts with
-  `Run <id> attempt <n>:`, which the intake records. The persona never
-  dispatches, reruns or cancels a run.
-- **Transition.** Until the persona's Environment runs a release with
-  #93 and that variable, the persona's account dispatches and
-  `immakermatty` approves: the thread that owns the release, or the
-  Organization Admin.
-- **The persona's own work.** If any pull request authored by the persona
-  landed between the previous release tag and `source_sha`, the persona
-  leaves the run waiting with a comment, and the bot doesn't dispatch such a
-  release in the first place (step 1 above): the Organization Admin decides.
-
-By hand (in the transition), in GitHub (run → Review
-deployments → `lazurio-openmausbot-release` → Approve) or from the command
-line:
+Pablo's [GitHub intake](../lazurio-github-intake.md#deployment-approvals)
+uses `OMB_GITHUB_INTAKE_DEPLOYMENTS` with `Lazurio/OpenMausBot` in its
+list. It hands each waiting attempt to the reviewer once. If reviewers
+change while a run waits, check that **same attempt** as `lazurio-pablo`
+before deciding. Set `RUN` to the waiting run id.
 
 ```bash
-RUN=<run id>
-ENV_ID="$(gh api repos/Lazurio/OpenMausBot/environments/lazurio-openmausbot-release --jq .id)"
-gh api -X POST "repos/Lazurio/OpenMausBot/actions/runs/$RUN/pending_deployments" \
-  -F "environment_ids[]=$ENV_ID" -f state=approved \
-  -f comment="Run $RUN attempt <n>: approved, <version> on <sha>, checks verified."
+gh api user --jq .login
+gh api "repos/Lazurio/OpenMausBot/actions/runs/$RUN/pending_deployments" \
+  --jq '.[] | select(.environment.name == "lazurio-openmausbot-release") |
+    {id: .environment.id, reviewers: [.reviewers[].reviewer.login], current_user_can_approve}'
 ```
 
-To reject, send `-f state=rejected` with the reason in `comment`.
+Proceed only if the signed-in account is
+`lazurio-pablo`, it is listed and `current_user_can_approve` is true. That
+field reflects the caller. If the handoff is missing or the run still lists
+an earlier reviewer, report the blocker on the release issue. Keep the
+attempt waiting and preserve the protection rules.
 
-By hand, in the transition, the approver checks the exact commit, its green
-Lazurio Fork CI, the run's green verify and archive jobs, and that the
-release contains only what should go out, and rejects with a reason when one
-of them fails; nothing is published then. When something needed to decide is
-missing (the request, the logged inputs, a run it can't attribute), it
-leaves the run waiting and says so on the release's issue, as the persona
-does. Ring 0 follows after publishing (Testing before a release, step 3).
+For every attempt Pablo independently checks the following before approval.
+
+1. The pending run is a `workflow_dispatch` of `lazurio-release.yml` by
+   `immakermatty` on `main`. Its `head_sha` is still the tip. Review the
+   changes since the previous tag and check authorship as in step 1 above.
+2. Lazurio Fork CI passed on that exact commit, every completed job of this
+   attempt succeeded and none is still running.
+3. Find the newest issue comment in this repository by `immakermatty`
+   created before this run that starts with `Release dispatch request:`.
+   Compare the workflow file, ref and all four literal inputs in its command
+   against the run and the environment logged by **Verify source and version**.
+
+Reject a mismatched input, stale commit or failed job with the reason.
+For missing evidence, an unknown workflow, another dispatcher or a conflict
+of authorship, leave the run waiting and explain on the release issue.
+Pablo never dispatches, reruns or cancels a release.
+
+Submit the decision in **Review deployments** or through the API. Start
+the review comment with `Run <id> attempt <n>:` and give the reason so
+the intake can match it to this attempt. For approval after all checks,
+use the environment id from the pending deployment and the verified
+attempt number, version and commit.
+
+```bash
+gh api -X POST "repos/Lazurio/OpenMausBot/actions/runs/$RUN/pending_deployments" \
+  -F "environment_ids[]=$ENV_ID" -f state=approved \
+  -f comment="Run $RUN attempt $ATTEMPT: approved, $VERSION on $SOURCE_SHA, checks verified."
+```
+
+For rejection use `state=rejected` and explain the discrepancy in the
+comment. After publication verify the archive and complete [Ring 0](#ring-0-lazurioexampleorganization)
+before any further rollout.
 
 ## Verifying a published release
 
