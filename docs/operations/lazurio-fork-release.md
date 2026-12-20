@@ -512,32 +512,63 @@ For every attempt Pablo independently checks the following before approval.
 1. The pending run is a `workflow_dispatch` of `lazurio-release.yml` by
    `immakermatty` on `main`. Its `head_sha` is still the tip. Review the
    changes since the previous tag and check authorship as in step 1 above.
-2. Lazurio Fork CI passed on that exact commit, every completed job of this
-   attempt succeeded and none is still running.
+2. Lazurio Fork CI passed on that exact commit. In this attempt only
+   **Publish release** may be waiting for `lazurio-openmausbot-release`.
+   Every other job, including **Verify source and version** and
+   **Archive / Archive linux-x64**, must have completed successfully.
+   If any other job is queued or running, wait and check again.
 3. Find the newest issue comment in this repository by `immakermatty`
    created before this run that starts with `Release dispatch request:`.
    Compare the workflow file, ref and all four literal inputs in its command
    against the run and the environment logged by **Verify source and version**.
 
-Reject a mismatched input, stale commit or failed job with the reason.
-For missing evidence, an unknown workflow, another dispatcher or a conflict
-of authorship, leave the run waiting and explain on the release issue.
-Pablo never dispatches, reruns or cancels a release.
+Reject a mismatched input, stale commit or failed job and identify the
+discrepancy. If evidence is missing, the workflow or dispatcher is unknown,
+or Pablo authored a PR in the release, leave the attempt waiting. Explain
+the blocker on the request issue with the run URL. If there is no request,
+comment on the run's head commit instead, include the run URL and mention
+`@immakermatty`. Sign the comment with `— Pablo`. Pablo never dispatches,
+reruns or cancels a release.
 
-Submit the decision in **Review deployments** or through the API. Start
-the review comment with `Run <id> attempt <n>:` and give the reason so
-the intake can match it to this attempt. For approval after all checks,
-use the environment id from the pending deployment and the verified
-attempt number, version and commit.
+### Recording the decision
+
+For **both approval and rejection**, submit the decision in **Review
+deployments** or through the API. Start the deployment comment with
+`Run <id> attempt <n>:` so the intake can match it to this attempt.
+Include the decision, version, full source SHA, upstream tag and full
+upstream SHA checked, the URL of the exact dispatch request comment and
+the reason. End with the team signature `— Pablo`.
+
+For the API, use the pending deployment's `ENV_ID`, the current `RUN` and
+`ATTEMPT`, and the four values checked in the verification log. Set
+`REQUEST_URL` to the dispatch comment's permalink and `ISSUE` to its issue
+number. Choose `DECISION=approved` or `DECISION=rejected` explicitly. Set
+`REASON` to the checks that passed or the specific difference or failure.
 
 ```bash
-gh api -X POST "repos/Lazurio/OpenMausBot/actions/runs/$RUN/pending_deployments" \
-  -F "environment_ids[]=$ENV_ID" -f state=approved \
-  -f comment="Run $RUN attempt $ATTEMPT: approved, $VERSION on $SOURCE_SHA, checks verified."
+(
+  set -eu
+  case "$DECISION" in
+    approved|rejected) ;;
+    *) echo "Choose approved or rejected" >&2; exit 1 ;;
+  esac
+  : "${RUN:?}" "${ATTEMPT:?}" "${ENV_ID:?}" "${ISSUE:?}" "${REQUEST_URL:?}"
+  : "${VERSION:?}" "${SOURCE_SHA:?}" "${UPSTREAM_TAG:?}" "${UPSTREAM_SHA:?}" "${REASON:?}"
+  RUN_URL="https://github.com/Lazurio/OpenMausBot/actions/runs/$RUN"
+  EVIDENCE="Run $RUN attempt $ATTEMPT: $DECISION version $VERSION, source $SOURCE_SHA, upstream $UPSTREAM_TAG $UPSTREAM_SHA. Request $REQUEST_URL. $REASON"
+  gh api -X POST "repos/Lazurio/OpenMausBot/actions/runs/$RUN/pending_deployments" \
+    -F "environment_ids[]=$ENV_ID" -f "state=$DECISION" \
+    -f "comment=$EVIDENCE — Pablo"
+  printf '%s\n%s\n\n— Pablo\n' "$EVIDENCE" "$RUN_URL" |
+    gh issue comment "$ISSUE" --repo Lazurio/OpenMausBot --body-file -
+)
 ```
 
-For rejection use `state=rejected` and explain the discrepancy in the
-comment. After publication verify the archive and complete [Ring 0](#ring-0-lazurioexampleorganization)
+After GitHub records either decision, also post a **separate signed
+decision comment on the request issue** with the run URL and the same
+evidence. The example does both. If only the issue comment fails, verify
+the recorded decision and retry just the comment. After publication,
+verify the archive and complete [Ring 0](#ring-0-lazurioexampleorganization)
 before any further rollout.
 
 ## Verifying a published release
