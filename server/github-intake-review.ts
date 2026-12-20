@@ -171,9 +171,10 @@ interface QaComment {
 
 async function qaState(read: ReviewReads, comments: () => Promise<QaComment[]>, head: string,
   account: { login: string; id?: number }, requested: readonly GithubUser[],
-): Promise<{ verdict?: HeadVerdict; request?: ReviewRequest }> {
+): Promise<{ verdict?: HeadVerdict; request?: ReviewRequest; forcePushId?: number }> {
   const named = (user?: GithubUser | null) => user?.login.toLowerCase() === account.login.toLowerCase() && (user.id === undefined || user.id === account.id);
   const events = await read.events();
+  const forcePushId = events.findLast((event) => event.event === "head_ref_force_pushed")?.id;
   const request = requested.some(named) ? pendingRequest(events, named) : undefined;
   const reports = (await comments()).filter((comment) => named(comment.user) && account.id && comment.user?.id === account.id);
   for (const comment of reports.reverse()) {
@@ -183,10 +184,10 @@ async function qaState(read: ReviewReads, comments: () => Promise<QaComment[]>, 
     const match = /^QA: (PASS|FAIL|BLOCKED|N\/A) ([0-9a-f]{40})$/.exec(lines.shift()?.trim() ?? "");
     if (match?.[2] !== head || (marked && match[1] !== "BLOCKED") || !lines.some((line) => line.trim() && !line.startsWith("Agent: "))) continue;
     const submittedAt = comment.created_at;
-    const current = Date.parse(submittedAt) >= headChangedAt(await read.committerDate(), events);
-    return { request, verdict: { state: `QA: ${match[1]}`, submittedAt, current } };
+    const current = Date.parse(submittedAt) > Math.max(headChangedAt(await read.committerDate(), events), request?.at ?? 0);
+    return { request, forcePushId, verdict: { state: `QA: ${match[1]}`, submittedAt, current } };
   }
-  return { request };
+  return { request, forcePushId };
 }
 
 export type ReviewPlan<T> =
@@ -209,16 +210,19 @@ export async function reviewPlan<T extends DeliveryRecord>(read: ReviewReads, in
 }): Promise<ReviewPlan<T>> {
   const { repository, number, head } = input;
   const requested = input.roles.has("requested") ? input.requestedReviewers : [];
-  const { verdict, request } = input.qaComments
+  const state = input.qaComments
     ? await qaState(read, input.qaComments, head, input.account, requested)
     : await readReviewState(read, head, input.account, requested);
+  const { verdict, request } = state;
   if (verdict?.current && !(request && request.at > Date.parse(verdict.submittedAt))) {
     return { action: "answered", reason: `${verdict.state} already on this head` };
   }
-  const headKey = `${input.qaComments ? "qa" : "review"}:${repository}#${number}@${head}`;
+  const push = "forcePushId" in state && state.forcePushId ? `~push:${state.forcePushId}` : "";
+  const headKey = `${input.qaComments ? "qa" : "review"}:${repository}#${number}@${head}${push}`;
   const key = request ? `${headKey}~request:${request.eventId}` : headKey;
   const record = [...input.records].reverse().find((entry) => entry.kind === "review" &&
     entry.key.startsWith("qa:") === Boolean(input.qaComments) &&
+    (!push || obligationOf(entry.key).split("~request:")[0].endsWith(push)) &&
     ["delivered", "duplicate", "needs_recovery"].includes(entry.outcome) &&
     entry.repository.toLowerCase() === repository.toLowerCase() && entry.number === number && entry.headSha === head &&
     (obligationOf(entry.key) === key || !request ||

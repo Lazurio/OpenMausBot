@@ -110,11 +110,15 @@ Include build, device or application, observations and evidence below, or the
 reason and next owner for a blocked test. Report untested coverage explicitly.
 
 Only the signed-in account's own report after the last head change and
-latest request answers the QA run. The server checks attribution, header,
+latest request answers the QA run. Timestamps tied to the second leave
+the order unknown and require fresh QA. Force-push event ids separate
+deliveries even if the same commit comes back. The server checks attribution, header,
 freshness and supporting text. The team verifies the evidence. All four
 outcomes stop retries. A later request reopens testing. Missing reports use
 the retry budget. QA cannot satisfy an approval, authorize publication or
-change assignment or deployment permissions. To roll back, pause the intake
+change assignment or deployment permissions. Assignment alone waits for
+independent code approval and posts a notice. A separate QA request can
+still run while the assignment waits. To roll back, pause the intake
 before removing the setting and verify the account's role before resuming.
 
 ### Verdicts and explicit requests

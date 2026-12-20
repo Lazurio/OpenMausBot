@@ -1343,6 +1343,26 @@ describe("GitHub intake: assignment handoff", () => {
     expect(h.events().filter(e => e.number === 2).map(e => e.kind)).toEqual(["review", "publish"]);
   });
 
+  it("does not turn an assignment into QA or let a report authorize completion", async () => {
+    const h = harness({ assignmentHandoff: true, qaAccountId: 12 });
+    h.github.permissions.set("acme/app:alice", "write");
+    h.github.permissions.set("acme/app:steward", "write");
+    const pr = h.github.pr({ repo: "acme/app", number: 42 });
+    h.github.assign(pr, "henry-bot", "alice");
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(0);
+    expect(pr.comments[0].body).toContain("needs independent code approval");
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    h.github.comment(pr, "henry-bot", `QA: PASS ${HEAD_A}\nDevice evidence`);
+    await h.intake.pollOnce();
+    expect(h.events().map((event) => event.kind)).toEqual(["qa"]);
+    expect(pr.comments).toHaveLength(2);
+    h.github.review(pr, "steward", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().map((event) => event.kind)).toEqual(["qa", "publish"]);
+  });
+
   it("gives a pull request assigned before any review its review first, then the completion from the same assignment", async () => {
     const h = harness({ assignmentHandoff: true });
     h.github.permissions.set("acme/app:alice", "write");
@@ -1898,6 +1918,43 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
     expect(h.queued).toHaveLength(2);
     expect(h.webhooks.list()[0].prompt).toBe("Custom operator instructions");
     expect(intake.status().state).toBe("error");
+  });
+
+  it("links incomplete QA blockers and excludes its own notice from later test progress", async () => {
+    const h = retryHarness({ qaAccountId: 12, escalate: "owner" });
+    const pr = h.github.pr({ repo: "acme/app", number: 7 });
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    const blocker = h.github.comment(pr, "henry-bot", `${blockedMarker(HEAD_A)}\nNo device`);
+    h.end("run-1");
+    await h.intake.pollOnce();
+    expect(pr.comments[1].body).toContain("@owner");
+    expect(pr.comments[1].body).toContain(`#issuecomment-${blocker.id}`);
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    h.end("run-2");
+    h.github.advance(15 * 60_000);
+    await h.intake.pollOnce();
+    expect(h.events()[2].previous_attempt.progress_comment).toBeNull();
+  });
+
+  it.each(["request", "force push"])("requires fresh QA when a report ties a %s in the same second", async (cause) => {
+    const h = retryHarness({ qaAccountId: 12 });
+    const pr = h.github.pr({ repo: "acme/app", number: 7 });
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    h.end("run-1");
+    const report = h.github.comment(pr, "henry-bot", `QA: PASS ${HEAD_A}\nDevice evidence`);
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(1);
+    h.github.change(pr, (pull) => pull.events.push(cause === "request"
+      ? { event: "review_requested", reviewer: "henry-bot", actor: "alice", at: report.at }
+      : { event: "head_ref_force_pushed", actor: "alice", at: report.at }));
+    await h.intake.pollOnce();
+    expect(h.events()[1]).toMatchObject({ kind: "qa", head_sha: HEAD_A });
+    expect(h.queued[1].deliveryId).not.toBe(h.queued[0].deliveryId);
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(2);
   });
 
   it("pins QA to the configured immutable user id", async () => {

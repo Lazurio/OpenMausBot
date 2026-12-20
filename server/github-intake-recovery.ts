@@ -116,7 +116,7 @@ export function teamNotes(notes: { comments: readonly Note[]; reviews: readonly 
   const own = (list: readonly Note[]) => list.flatMap((note) => {
     const at = Date.parse(note.at ?? "");
     const body = (note.body ?? "").trim();
-    if (note.user?.login.toLowerCase() !== account.toLowerCase() || !body || !(at >= since) || body.startsWith(ownNotice)) return [];
+    if (note.user?.login.toLowerCase() !== account.toLowerCase() || !body || !(at >= since) || body.startsWith(ownNotice) || body.startsWith(qaRecoveryLead(head))) return [];
     return [{ ...(note.html_url ? { url: note.html_url } : {}), body, at, id: note.id ?? 0 }];
   });
   const marker = blockedMarker(head);
@@ -154,6 +154,7 @@ export function previousAttempt(attempt: number, runId: string | undefined, run:
   };
 }
 
+export const qaRecoveryLead = (head: string): string => `No QA report for head ${head}`;
 export const recoveryLead = (head: string): string => `The review run for head ${head} ended without a verdict`;
 
 /** The one comment per head for a review run that ended without a verdict. */
@@ -165,17 +166,19 @@ export const endedReview = (repo: string, number: number, head: string, body: st
  * ended, in fixed words only, the blocked comment that explains it, and whom
  * to ask. Its first words stay `recoveryLead`, so a comment posted by an
  * earlier version is found too. */
-export function recoveryNotice(head: string, persona: string, attempts: readonly string[], options: { escalate?: string } & Pick<TeamNotes, "blocked" | "earlierBlocked"> = {}): string {
+export function recoveryNotice(head: string, persona: string, attempts: readonly string[], options: { escalate?: string; qa?: boolean } & Pick<TeamNotes, "blocked" | "earlierBlocked"> = {}): string {
   const responsible = options.escalate ? `@${options.escalate}, the person responsible for ${persona},` : `the person responsible for ${persona}`;
   const earlier = attempts.at(-1) === "no-verdict" ? options.earlierBlocked?.url : undefined;
   return [
-    `${recoveryLead(head)} after ${attempts.length} ${attempts.length === 1 ? "attempt" : "attempts"}, so no review of this head is on its way.`,
+    options.qa ? `${qaRecoveryLead(head)} after ${attempts.length} ${attempts.length === 1 ? "attempt" : "attempts"}.`
+      : `${recoveryLead(head)} after ${attempts.length} ${attempts.length === 1 ? "attempt" : "attempts"}, so no review of this head is on its way.`,
     "",
     ...attempts.map((category, index) => `- Attempt ${index + 1}: ${category}`),
     ...(options.blocked?.url ? ["", `What blocks it: ${options.blocked.url}`] : []),
     ...(earlier ? ["", `Earlier blocked comment on this head: ${earlier}`] : []),
     "",
-    `To get a review, push a new head, or ask ${responsible} to start the review again.`,
+    options.qa ? `Check the test station and ask ${responsible} to start QA again.`
+      : `To get a review, push a new head, or ask ${responsible} to start the review again.`,
     "",
     `— ${persona}`,
   ].join("\n");
