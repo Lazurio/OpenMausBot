@@ -370,3 +370,44 @@ describe.skipIf(process.platform === "win32")("a server whose intake review run 
     expect(next.body.status.recent[0]).toMatchObject({ kind: "review", outcome: "delivered", headSha: NEXT });
   }, hostTimeout(120_000));
 });
+
+it.skipIf(process.platform === "win32")("accepts a QA report through the native intake without a review or a recovery notice", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "omb-github-qa-"));
+  const state = join(dir, "github.json");
+  const posted = join(dir, "posted.log");
+  const gh = join(dir, "gh");
+  let fixture: VerificationServer | undefined;
+  try {
+    writeFileSync(state, JSON.stringify({ rerequested: true, requestedAt: "2026-09-30T08:00:00Z" }));
+    writeFileSync(gh, FAKE_GH.replace("__CALLS__", JSON.stringify(join(dir, "calls.log")))
+      .replaceAll("__POSTED__", JSON.stringify(posted)).replaceAll("__HEAD__", JSON.stringify(HEAD))
+      .replace("__STATE__", JSON.stringify(state)), { mode: 0o755 });
+    fixture = await launchVerificationServer({
+      ...isolated(), OMB_GITHUB_INTAKE: "1", OMB_GITHUB_INTAKE_BOT: "Tester", OMB_GITHUB_INTAKE_GH: gh,
+      OMB_GITHUB_INTAKE_QA_ACCOUNT_ID: "12", OMB_GITHUB_INTAKE_REVIEW_ATTEMPTS: "1",
+    });
+    const { url } = fixture.info;
+    const api = async (path: string, method: string, data?: unknown) => {
+      const result = await fetch(url + path, { method, headers: { origin: url, "content-type": "application/json" }, body: JSON.stringify(data) });
+      expect(result.ok).toBe(true);
+      return await result.json() as any;
+    };
+    await api("/api/bots", "POST", { name: "Tester", section: "Steward" });
+    const first = await api("/api/github-intake/poll", "POST");
+    expect(first.summary.delivered).toBe(1);
+    const run = async () => (await api("/api/routines", "GET")).runs.find((r: RoutineRun) => r.deliveryId?.startsWith("gh:qa:"));
+    await expect.poll(async () => (await run())?.status, { timeout: hostTimeout(20_000) }).toBe("completed");
+    const { botId, threadId } = await run();
+    const messages = await runControlOmb(["messages", "--bot", botId, "--task", threadId, "--url", url]);
+    expect(JSON.stringify(messages)).toContain("advisory QA only");
+    const evidence = JSON.stringify(`QA: PASS ${HEAD}\nTest build on the isolated device started successfully.`) + "\n";
+    writeFileSync(posted, evidence);
+    const next = await api("/api/github-intake/poll", "POST");
+    expect(next.summary).toMatchObject({ state: "ok", delivered: 0 });
+    expect(next.status.recent[0].reason).toContain("QA: PASS");
+    expect(readFileSync(posted, "utf8")).toBe(evidence);
+  } finally {
+    await fixture?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, hostTimeout(60_000));

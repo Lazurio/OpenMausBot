@@ -21,6 +21,7 @@ the server behaves exactly as upstream OpenMausBot.
 | --- | --- |
 | `OMB_GITHUB_INTAKE` | `1` turns the intake on. Unset, empty, `0` or `false`: off. |
 | `OMB_GITHUB_INTAKE_BOT` | Required. The id, or the exact name (case-insensitive), of the bot that receives the work, normally a team leader. |
+| `OMB_GITHUB_INTAKE_QA_ACCOUNT_ID` | Optional positive numeric GitHub user id. Routes review work to advisory QA for that account. A different signed-in id stops polling. See Advisory QA. |
 | `OMB_GITHUB_INTAKE_SCOPE` | `requested` (default) or `organization`; see Triggers. |
 | `OMB_GITHUB_INTAKE_OWNERS` | Comma-separated owner logins. Only their repositories count, for every trigger. Unset: any owner. |
 | `OMB_GITHUB_INTAKE_EXCLUDE` | Comma-separated `owner/repo` patterns (`*` matches anything) left out of the `organization` scope, e.g. `acme/infra,acme/productionspace-*`. |
@@ -86,6 +87,35 @@ request (below); a new head fires again. A pull request is picked when:
 
 A review is also not handed over while the account's verdict on the head
 is current and no explicit request came after it.
+
+### Advisory QA
+
+For an account dedicated to testing, set `OMB_GITHUB_INTAKE_QA_ACCOUNT_ID`
+to its verified numeric GitHub id. Leave it unset for code reviewers. Keep
+the owner filter narrow. Check the pending requests before enabling it.
+The existing scope applies, so switching an organization-wide intake to QA
+can queue all eligible open heads. Use a dedicated test team with the QA
+instructions from Steward 1.1.4. Reconcile previously imported team and
+worker instructions before restarting. A custom webhook prompt is preserved
+and must be reconciled with the managed instructions before delivery.
+
+A reviewer request still travels over `github.review`. Its payload has
+`kind: "qa"` and its delivery key starts with `qa:`. The team reads the
+description and conversation for test cases and follows trusted local rules
+for authorization. It tests the specified commit and posts one conversation
+comment. The first line is `QA: PASS <sha>`, `QA: FAIL <sha>`,
+`QA: BLOCKED <sha>` or `QA: N/A <sha>` with the full lowercase SHA.
+For BLOCKED, precede that line with `<!-- lazurio-review: blocked head=<sha> -->`.
+Include build, device or application, observations and evidence below, or the
+reason and next owner for a blocked test. Report untested coverage explicitly.
+
+Only the signed-in account's own report after the last head change and
+latest request answers the QA run. The server checks attribution, header,
+freshness and supporting text. The team verifies the evidence. All four
+outcomes stop retries. A later request reopens testing. Missing reports use
+the retry budget. QA cannot satisfy an approval, authorize publication or
+change assignment or deployment permissions. To roll back, pause the intake
+before removing the setting and verify the account's role before resuming.
 
 ### Verdicts and explicit requests
 

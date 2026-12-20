@@ -144,7 +144,7 @@ export function deliveryIdFor(key: string): string {
  * request (a hashed key, or none) may be any of them. */
 export function deliveryConcerns(deliveryId: string | undefined, repository: string, number: number): boolean {
   if (deliveryId?.startsWith("gh:deployment:")) return false;
-  const match = /^gh:(?:review|own|assignment|publish):(.+)#(\d+)[@:]/.exec(deliveryId ?? "");
+  const match = /^gh:(?:review|qa|own|assignment|publish):(.+)#(\d+)[@:]/.exec(deliveryId ?? "");
   if (!match) return true;
   return match[1].toLowerCase() === repository.toLowerCase() && Number(match[2]) === number;
 }
@@ -165,6 +165,30 @@ export interface ReviewDelivery {
   record: { obligation: "head" | "request"; requestEventId?: number }; extras: Record<string, JsonValue>;
 }
 
+interface QaComment {
+  user?: GithubUser | null; body?: string | null; created_at: string;
+}
+
+async function qaState(read: ReviewReads, comments: () => Promise<QaComment[]>, head: string,
+  account: { login: string; id?: number }, requested: readonly GithubUser[],
+): Promise<{ verdict?: HeadVerdict; request?: ReviewRequest }> {
+  const named = (user?: GithubUser | null) => user?.login.toLowerCase() === account.login.toLowerCase() && (user.id === undefined || user.id === account.id);
+  const events = await read.events();
+  const request = requested.some(named) ? pendingRequest(events, named) : undefined;
+  const reports = (await comments()).filter((comment) => named(comment.user) && account.id && comment.user?.id === account.id);
+  for (const comment of reports.reverse()) {
+    const lines = (comment.body ?? "").split(/\r?\n/);
+    const marked = lines[0] === `<!-- lazurio-review: blocked head=${head} -->`;
+    if (marked) lines.shift();
+    const match = /^QA: (PASS|FAIL|BLOCKED|N\/A) ([0-9a-f]{40})$/.exec(lines.shift()?.trim() ?? "");
+    if (match?.[2] !== head || (marked && match[1] !== "BLOCKED") || !lines.some((line) => line.trim() && !line.startsWith("Agent: "))) continue;
+    const submittedAt = comment.created_at;
+    const current = Date.parse(submittedAt) >= headChangedAt(await read.committerDate(), events);
+    return { request, verdict: { state: `QA: ${match[1]}`, submittedAt, current } };
+  }
+  return { request };
+}
+
 export type ReviewPlan<T> =
   | { action: "answered"; reason: string }
   | { action: "covered"; record: T; delivery: ReviewDelivery }
@@ -180,17 +204,21 @@ export type ReviewPlan<T> =
  * request never covers it. */
 export async function reviewPlan<T extends DeliveryRecord>(read: ReviewReads, input: {
   repository: string; number: number; head: string; author: string; roles: ReadonlySet<string>;
+  qaComments?: () => Promise<QaComment[]>;
   account: { login: string; id?: number }; requestedReviewers: readonly GithubUser[]; records: readonly T[];
 }): Promise<ReviewPlan<T>> {
   const { repository, number, head } = input;
   const requested = input.roles.has("requested") ? input.requestedReviewers : [];
-  const { verdict, request } = await readReviewState(read, head, input.account, requested);
+  const { verdict, request } = input.qaComments
+    ? await qaState(read, input.qaComments, head, input.account, requested)
+    : await readReviewState(read, head, input.account, requested);
   if (verdict?.current && !(request && request.at > Date.parse(verdict.submittedAt))) {
     return { action: "answered", reason: `${verdict.state} already on this head` };
   }
-  const headKey = `review:${repository}#${number}@${head}`;
+  const headKey = `${input.qaComments ? "qa" : "review"}:${repository}#${number}@${head}`;
   const key = request ? `${headKey}~request:${request.eventId}` : headKey;
   const record = [...input.records].reverse().find((entry) => entry.kind === "review" &&
+    entry.key.startsWith("qa:") === Boolean(input.qaComments) &&
     ["delivered", "duplicate", "needs_recovery"].includes(entry.outcome) &&
     entry.repository.toLowerCase() === repository.toLowerCase() && entry.number === number && entry.headSha === head &&
     (obligationOf(entry.key) === key || !request ||

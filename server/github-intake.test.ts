@@ -263,7 +263,7 @@ class FakeGitHub {
       // A repository's issue comments, newest first, as `sort=created&direction=desc` lists them.
       expect([url.searchParams.get("sort"), url.searchParams.get("direction")]).toEqual(["created", "desc"]);
       const all = this.prs.filter((pr) => pr.repo.toLowerCase() === m![1].toLowerCase()).flatMap((pr) => pr.comments).sort((a, b) => b.id - a.id);
-      return ok(all.slice(0, Number(url.searchParams.get("per_page") || 30)).map((c) => ({ id: c.id, user: { login: c.user }, body: c.body, created_at: c.at })));
+      return ok(all.slice(0, Number(url.searchParams.get("per_page") || 30)).map((c) => ({ id: c.id, user: identity(c.user), body: c.body, created_at: c.at })));
     }
     m = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/(comments|events)$/);
     if (m) {
@@ -273,7 +273,7 @@ class FakeGitHub {
         const since = Date.parse(url.searchParams.get("since") ?? "");
         const listed = Number.isFinite(since) ? pr.comments.filter((c) => Date.parse(c.at) >= since) : pr.comments;
         return ok(listed.slice((page - 1) * 100, page * 100).map((c) => ({
-          id: c.id, user: { login: c.user }, body: c.body, created_at: c.at,
+          id: c.id, user: identity(c.user), body: c.body, created_at: c.at,
           html_url: `https://github.test/${pr.repo}/pull/${pr.number}#issuecomment-${c.id}`,
         })));
       }
@@ -1828,6 +1828,90 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
   }
   const notices = (pr: FakePr) => pr.comments.filter((comment) => comment.user === "henry-bot" && comment.body.startsWith("The review run"));
   const keys = (h: { queued: Array<{ deliveryId: string }> }) => h.queued.map((entry) => entry.deliveryId.replace(`gh:review:acme/app#7@`, ""));
+
+  it.each(["PASS", "FAIL", "BLOCKED", "N/A"])("accepts QA: %s as a report, never a code review", async (status) => {
+    const h = retryHarness({ qaAccountId: 12 });
+    const pr = h.github.pr({ repo: "acme/app", number: 7 });
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    expect(h.events()[0]).toMatchObject({ kind: "qa", head_sha: HEAD_A, reason: "review_requested" });
+    const instructions = h.queued[0].prompt.split("[UNTRUSTED WEBHOOK EVENT DATA]")[0];
+    expect(instructions).toContain("all conversation comments");
+    expect(instructions).not.toContain("APPROVE or REQUEST_CHANGES");
+    const prefix = status === "BLOCKED" ? `${blockedMarker(HEAD_A)}\n` : "";
+    h.github.comment(pr, "henry-bot", `${prefix}QA: ${status} ${HEAD_A}\nBuild and device evidence`);
+    h.end("run-1");
+    await h.intake.pollOnce();
+    h.github.advance(20 * 60_000);
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "ok", needsRecovery: 0 });
+    expect(h.queued).toHaveLength(1);
+    expect(pr.comments).toHaveLength(1);
+    expect(pr.reviews).toHaveLength(0);
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(2);
+    expect(h.events()[1].kind).toBe("qa");
+    expect(h.queued[1].deliveryId).not.toBe(h.queued[0].deliveryId);
+  });
+
+  it("keeps reports separate from approvals and rejects stale, empty or foreign QA", async () => {
+    const h = retryHarness({ qaAccountId: 12 });
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"],
+      reviews: [{ user: "henry-bot", commit: HEAD_A, state: "APPROVED" }] });
+    h.github.comment(pr, "henry-bot", `QA: PASS ${HEAD_A}\nOld evidence`);
+    h.github.forcePush(pr, HEAD_A, new Date(h.github.now).toISOString());
+    h.github.comment(pr, "alice", `QA: PASS ${HEAD_A}\nSomeone else's evidence`);
+    h.github.comment(pr, "henry-bot", `QA: PASS ${HEAD_B}\nAnother head`);
+    h.github.comment(pr, "henry-bot", `QA: PASS ${HEAD_A}\n`);
+    await h.intake.pollOnce();
+    expect(h.events()[0].kind).toBe("qa");
+    h.end("run-1");
+    h.github.advance(15 * 60_000);
+    await h.intake.pollOnce();
+    expect(h.events()[1]).toMatchObject({ kind: "qa", attempt: { number: 2 } });
+    const normal = harness();
+    const other = normal.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    normal.github.comment(other, "henry-bot", `QA: PASS ${HEAD_A}\nEvidence`);
+    await normal.intake.pollOnce();
+    expect(normal.events()[0].kind).toBe("review");
+  });
+
+  it("switches the managed webhook to QA without replaying code-review receipts or overwriting custom text", async () => {
+    const h = retryHarness();
+    const pr = h.github.pr({ repo: "acme/app", number: 7 });
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    h.end("run-1");
+    const options = { ...h.options, config: { ...h.options.config, qaAccountId: 12, reviewAttempts: 1 } };
+    const intake = new GithubIntake(options);
+    await intake.pollOnce();
+    expect(h.events().map((event) => event.kind)).toEqual(["review", "qa"]);
+    expect(h.queued[1].prompt).toContain("advisory QA only");
+    h.end("run-2");
+    await intake.pollOnce();
+    expect(pr.comments.at(-1)?.body).toContain("No QA report");
+    const hook = h.webhooks.list()[0];
+    h.webhooks.update(hook.id, { prompt: "Custom operator instructions" });
+    h.github.push(pr, HEAD_B);
+    await intake.pollOnce();
+    expect(h.queued).toHaveLength(2);
+    expect(h.webhooks.list()[0].prompt).toBe("Custom operator instructions");
+    expect(intake.status().state).toBe("error");
+  });
+
+  it("pins QA to the configured immutable user id", async () => {
+    const env = { OMB_GITHUB_INTAKE: "1", OMB_GITHUB_INTAKE_BOT: "Henry" };
+    const field = "OMB_GITHUB_INTAKE_QA_ACCOUNT_ID";
+    for (const id of ["-1", "0", "bot", "1.5", "9007199254740992"]) {
+      expect(() => githubIntakeConfigFromEnv({ ...env, [field]: id })).toThrow(field);
+    }
+    const h = harness(githubIntakeConfigFromEnv({ ...env, [field]: "123" })!);
+    h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    expect(h.intake.status().state).toBe("error");
+    expect(h.queued).toHaveLength(0);
+  });
 
   it("hands the review over again after the backoff, under a fresh key, with what the previous attempt left", async () => {
     const h = retryHarness();
