@@ -38,10 +38,10 @@ of a Lazurio Environment: Chat (Lazurio's T3 Code), Apps (the Launchpad) and
 Automate (MausBot). The Environment, not MausBot, owns the computer, its
 programs, the browser, the sign-ins and the integrations. Where upstream
 assumes otherwise, the overlay follows these principles. They come from the
-root decisions of `HumanAndMachines/Lazurio` (`manual/decision-register.md`:
-0162, 0169, 0172 with its addendum of 2026-10-19, 0181, 0191 with points 34
-and 41–43, 0195, 0209) and `manual/environment-browser.md`; plan DEV-6673
-builds them.
+[Lazurio decision register](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/decision-register.md)
+(0162, 0169, 0172 with its addendum of 2026-10-19, 0181, 0191 with points 34
+and 41–43, 0195, 0209) and the
+[Environment browser guide](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/environment-browser.md).
 
 1. **One Environment is one computer.** Bots, T3 Code threads, other agents
    and Buddy work in the same Environment: the same files, programs, browser
@@ -150,6 +150,10 @@ upstream own keep `openmausbot` (the release assets, the npm package and its
 `openmausbot` CLI, the `OMB_*` variables and the data directory
 `~/.openmausbot`).
 
+For installation and updates, follow [How Machines consume a release](docs/operations/lazurio-fork-release.md#how-machines-consume-a-release).
+The [upstream downloads](README.md#quick-start) and [self-hosting instructions](docs/self-hosting.md)
+describe a separate installation.
+
 Bots use the Environment's sign-ins like every other agent there (Lazurio
 decisions 0162 and 0172), Composio included: they work in the Lazurio
 Folder, read its agent instructions and call the `composio` CLI the operator
@@ -167,6 +171,19 @@ Codex and Claude, the engines the Launchpad signs in. MausBot's own
 connected apps, computers and sign-ins are removed from the code
 ([below](#what-the-overlay-removes)). Narrower access than the Environment's
 means a separate Environment.
+
+### Conversation links
+
+Use the MausBot origin supplied by the Environment where the bot runs.
+Append `/c/` and the URL-encoded `threadId` returned by
+[`openmausbot run … --json`](docs/headless-cli.md#run-and-wait).
+The link grants no access. Sign-in and pairing preserve the destination.
+After opening the conversation, the web app returns the address bar to `/`.
+Keep the original link to reopen the conversation.
+
+The [upstream desktop links](docs/desktop-chat-links.md) use
+`openmausbot://thread/…` or `openmausbot://bot/…`. They can switch the desktop
+app back to its local workspace. Use the web link for an Environment.
 
 ### Engine sign-in
 
@@ -381,6 +398,8 @@ that the server starts no browser or agent-browser process.
   The server reports `{"edition":"oss"}`. `lazurio/vitest.config.mjs` skips
   the three upstream tests that read the layer's source; CI, the contract
   test and the archive smoke fail if the folder comes back or is packed.
+  Before reusing source history elsewhere, check the licenses of the
+  revisions involved. Removing a directory leaves it in earlier commits.
 - **Release distribution**: this file, the runbook, the `lazurio-*`
   workflows, the archive script and the contract and CI-scope tests.
 - `OMB_DEFAULT_BOT_CWD`: new bots start in the Lazurio Folder, whichever
@@ -439,23 +458,12 @@ that the server starts no browser or agent-browser process.
   two also taking a bot's instructions, its SOUL.md), which uses the app's own
   routes, so a bot the CLI makes is the same record as one MCP makes.
   Upstream-friendly; propose it upstream.
-- **A web address for one conversation** (issue #67): `/c/<threadId>` on
-  MausBot's origin opens that conversation with its bot, once the bots have
-  loaded, through the navigation the desktop app's chat links use
-  (`openChatLink`); then the address bar shows `/` again. Pairing keeps the
-  address: the Environment pairs a browser there in place, and after a code
-  typed on the pairing page the app lands on the same address, which it
-  writes itself from the thread id, so pairing never leads off the origin.
-  The gateway's sign-in keeps the whole address too. An id the app does not
-  know opens the app with its notice that the conversation is gone, and an
-  address that names no conversation opens the app on `/`; neither is an
-  error page. A link to a bot's work is built from the `threadId` that
-  `openmausbot run … --json` prints and the MausBot origin of the
-  Environment where the bot runs (Buddy GEN3's Delegace built it so; it has
-  left LazurioPlatform). `src/lib/thread-refs.ts` (the address),
-  `src/hooks/use-external-chat-links.ts` (opening it) and
-  `src/lib/phone-pairing.ts` (`pairedDestination`); see
-  [`docs/headless-cli.md`](docs/headless-cli.md#run-and-wait).
+- **[A web address for one conversation](#conversation-links)** (issue #67).
+  `src/lib/thread-refs.ts` parses the path. During pairing, `pairedDestination`
+  in `src/lib/phone-pairing.ts` rebuilds it from the thread id on the same origin.
+  Once the bots load, `src/hooks/use-external-chat-links.ts` calls `openChatLink`.
+  An unknown id shows the conversation-gone notice. A malformed conversation
+  path returns to `/` without opening a thread.
   `scripts/testing/conversation-address.e2e.test.ts` opens the address in a
   real Chrome on the built app and a fixture server (`OMB_UI_E2E=1`, as
   upstream's browser recipes). Upstream-friendly; propose it upstream.

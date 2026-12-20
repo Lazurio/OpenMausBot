@@ -9,10 +9,10 @@ Lazurio decision 0169.
 
 `Lazurio/OpenMausBot` distributes upstream OpenMausBot's open-source edition
 (`milind-soni/OpenMausBot`, Apache-2.0) as the headless server and web app
-Lazurio Machines run for bot teams. It is released the way `Lazurio/t3code`
-is: our own releases, the same functionality as upstream, a small Lazurio
-overlay on an exact upstream stable tag. The fork contract is in
-[`LAZURIO.md`](../../LAZURIO.md).
+Lazurio Machines run for bot teams. This fork has its own releases and
+[overlay](#overlay) on an exact upstream stable tag. See the [fork contract](../../LAZURIO.md)
+and [web conversation links](../../LAZURIO.md#conversation-links).
+The [desktop release procedure](../releasing.md) belongs to upstream.
 
 ## Release channel
 
@@ -25,10 +25,8 @@ OpenMausBot from. Each release contains:
 | `SHA256SUMS`                            | `sha256sum` over the final archive bytes                          |
 | `release-evidence.json`                 | source commit, upstream base, archive sha256 and size, attestation |
 
-The archive is **upstream's own npm package**, built from this source by
-upstream's `scripts/build-npm-package.mjs` exactly as upstream's
-`npm-package.yml` builds `openmausbot` for npm, and packed with `npm pack`.
-Its layout is therefore the npm layout: everything under `package/`
+The fork builds the archive with upstream's `scripts/build-npm-package.mjs`
+and `npm pack`. It follows the npm layout with everything under `package/`
 (`cli.js`, `dist-server/`, `dist/`, `skills/`, `lazurio/teams/`,
 `package.json`, `LICENSE`, `README.md`), no `node_modules`, run with Node 24
 or newer. The differences from the upstream npm tarball are the version in
@@ -63,10 +61,10 @@ on Machines next to ours.
 
 ## How Machines consume a release
 
-Machines (`HumanAndMachine-ai/Machines`, `workloads/workspace-vm`) installs a
-pinned release the way it pins a `Lazurio/t3code` release. The Machines
-change itself is a separate step of DEV-6632 M1; this is the contract the
-release offers it.
+Machines installs a pinned [Lazurio release](#release-channel).
+Check the [version and tag](#versions) against the pin. The latest upstream
+tag, this branch and the version running in an Environment can all differ.
+The npm commands in the packaged README describe upstream setup.
 
 1. **Pin.** `{version, sha256, size, source_commit}`: `version` is
    `X.Y.Z-lazurio.N`, `sha256` and `size` are those of
@@ -74,9 +72,11 @@ release offers it.
    `release-evidence.json`, `source_commit` is `source.commit`.
 2. **Fetch and verify.** Download
    `https://github.com/Lazurio/OpenMausBot/releases/download/v<version>/openmausbot-<version>-linux-x64.tar.gz`
-   on the operator side, check sha256 and size against the pin (optionally
-   `gh attestation verify <archive> --repo Lazurio/OpenMausBot`), and transfer
-   it to the Machine as the T3 archive is transferred.
+   on the operator side. Before staging a download, the Machines runner
+   checks its SHA-256 and size against the pin and verifies the GitHub
+   attestation against `Lazurio/OpenMausBot`. Stop on any mismatch or
+   failed verification. See [Verifying a published release](#verifying-a-published-release)
+   for the manual checks. Transfer only the verified archive.
 3. **Install.** Unpack into a versioned directory, for example
    `~/.local/share/lazurio/mausbot/versions/<version>/`, with
    `--strip-components=1`. Every member is a regular file or directory under
@@ -117,8 +117,9 @@ release offers it.
    in Machines moves; stop the unit, install the new version directory,
    point the unit at it and start it. Keep the data directory. Pins only
    move forward. OpenMausBot migrates `~/.openmausbot` in place and an older
-   build cannot read it afterwards, so back the data directory up before the
-   first start on a new upstream base.
+   build may be unable to read it afterwards. Back up the data directory
+   before the first start on a new upstream base. If the update fails,
+   [repair forward](#no-rollback-repair-forward).
 
 Person-question qualification uses `server/lazurio-person-questions*.test.ts`
 and `server/lazurio-waiting-routines.test.ts`. The CLI and HTTP fixtures never
@@ -277,6 +278,9 @@ else stays blocked by `non_fast_forward`.
 
 ## One-time setup of the fork (before the first release)
 
+This section records the original setup. Do not repeat it for an update or
+apply its permissions to another repository.
+
 The fork was created on 2026-09-29 as an exact copy of upstream `main`, with
 no Lazurio commit, tag, release, ruleset or environment. The first overlay
 comes in as a candidate branch on `v0.1.91`, exactly like a rebuild. Only the
@@ -378,9 +382,9 @@ Organization Admin can do these steps; the order matters.
 
 Every release goes first to the Environments of LazurioExampleOrganization
 (GitHub id 325048785), the reference Organization with fictional data, that
-run OpenMausBot. Lazurio decision 0204 point 7 sets this
-([HumanAndMachines/Lazurio `manual/decision-register.md`](https://github.com/HumanAndMachines/Lazurio/blob/main/manual/decision-register.md),
-row 0204). Since 2026-11-14 the Organization is back in its own tailnet: its
+run OpenMausBot, as required by
+[decision 0204](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/decision-register.md#0204--lazurioexampleorganization-is-lazurios-reference-organization-with-public-repositories-and-the-first-wave-of-every-rollout).
+Since 2026-11-14 the Organization is back in its own tailnet: its
 Environments have no public DNS, and people enter them through Tailscale from
 an approved device, as in every Organization.
 
@@ -573,6 +577,11 @@ before any further rollout.
 
 ## Verifying a published release
 
+Use the exact published version under review in place of the example below.
+Compare the source commit, upstream base, archive name, SHA-256 and size with
+the expected release. Before installation, check the [pin](#how-machines-consume-a-release)
+against that evidence.
+
 ```bash
 VERSION=0.1.130-lazurio.1
 mkdir -p "/tmp/omb-$VERSION" && cd "/tmp/omb-$VERSION"
@@ -584,8 +593,9 @@ jq '.source, .artifact.archive' release-evidence.json
 
 ## No rollback: repair forward
 
-Lazurio has no rollback (decision 0166). A broken release is repaired
-forward: fix or revert the commit on `main`, release the next, higher
+Lazurio has no rollback
+([decision 0166](https://github.com/Lazurio/LazurioPlatform/blob/main/docs/decision-register.md#0166--no-rollback-recovery-mode-repairs-forward)).
+Fix or revert the commit on `main`, release the next, higher
 `-lazurio.N` and move the Machine pins. A Machine that is broken meanwhile
 goes to Recovery: an agent repairs it forward, or an issue records
 everything needed for the fix. Do not pin a Machine back to an older

@@ -1,5 +1,8 @@
 # Self-hosting the OpenMausBot server
 
+> **Lazurio Environments** use the [pinned server and web app](operations/lazurio-fork-release.md#how-machines-consume-a-release).
+> The npm setup, public tunnels and self-updates below are for upstream installations.
+
 Run the harness server on an always-on Linux box (a VPS, a home server, a
 Mac mini in a closet) and pair browsers, the desktop app, or phones with it.
 The npm CLI supports a managed public tunnel, Tailscale, or your own proxy.

@@ -1,5 +1,9 @@
 # Releasing
 
+> **Upstream desktop releases only.** For `Lazurio/OpenMausBot`, follow the
+> [Lazurio release runbook](operations/lazurio-fork-release.md).
+> The upstream publishing workflows stay disabled in this fork.
+
 For a normal release, run **Actions → Prepare next release → Run workflow** and
 choose a patch, minor, or custom version. It opens a tiny version-bump PR;
 merging that PR automatically starts **Release** and assembles a draft from the
