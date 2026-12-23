@@ -93,6 +93,9 @@ export function attemptCategories(attempts: number, blocked: boolean, record: (a
 
 /** The first line of the one comment that ends a review run as blocked on this head. */
 export const blockedMarker = (head: string): string => `<!-- lazurio-review: blocked head=${head} -->`;
+export const retryableMarker = (head: string): string => `<!-- lazurio-review: retryable head=${head} -->`;
+export const retryableBlock = (note: TeamNote | undefined, head: string): boolean =>
+  note?.body.split("\n")[1]?.trim() === retryableMarker(head);
 export const REVIEW_NOTE_CHARS = 1_500;
 
 export interface TeamNote { url?: string; body: string; at: number }

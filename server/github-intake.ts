@@ -24,7 +24,7 @@ import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./gi
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
 import { INTAKE_WEBHOOK_PROMPT, QA_INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
-import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, qaRecoveryLead, recoveryLead, recoveryNotice, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
+import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, qaRecoveryLead, recoveryLead, recoveryNotice, retryableBlock, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
 import { assignmentFacts, assignmentRefusal, latestAssignment, endedCompletion, handoffOf, independentlyApproved, ownPullRequest, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
 import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, login, reviewPlan, reviewsSchema, type ReviewDelivery, type ReviewReads } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
@@ -600,12 +600,12 @@ export class GithubIntake {
     const delivered = this.state.records.find((entry) => entry.key === record.key) ?? record;
     const notes = this.notes.get(`${record.key}|${record.runId}`) ?? await this.readNotes(work, { notesFloor: delivered.notesFloor, deliveredAt: delivered.at });
     const { blocked } = notes;
-    if (!blocked && attempt < attempts) {
+    if ((!blocked || retryableBlock(blocked, head)) && attempt < attempts) {
       if (this.now() < retryAt(attempt + 1, receipt, delivered.at) || this.hasActiveRun(repo, number)) return false;
       return this.deliver(bot, work.deferred, work.summary, {
         ...delivery.record, key: attemptKey(delivery.key, attempt + 1), kind: "review", repository: repo, number, headSha: head, requester: delivery.requester, notesFloor: await this.notesFloor(repo),
         payload: { ...this.payload("review", delivery.reason, account, repo, pr, delivery.requester), ...delivery.extras,
-          attempt: { number: attempt + 1, of: attempts }, previous_attempt: previousAttempt(attempt, record.runId, receipt, notes.progress) },
+          attempt: { number: attempt + 1, of: attempts }, previous_attempt: previousAttempt(attempt, record.runId, receipt, notes.progress ?? blocked) },
       });
     }
     const categories = attemptCategories(attempt, Boolean(blocked), (n) => this.latestRecord(attemptKey(delivery.key, n)), this.options.runState);
