@@ -25,11 +25,13 @@ Environment to it.
 2. **Release.** After review and merge, the next MausBot release
    ([runbook](operations/lazurio-fork-release.md)) carries the profile. Its tag
    is the version mark.
+   A change of the texts alone does not wait for one: deploy it from its merged
+   commit on `main`; the profile's `release` says which text an Environment has.
 3. **Deploy**, first to an Environment you run yourself, then to the others.
 
 ## Deploying
 
-From a checkout of the release tag, over the service entry you already have:
+From a checkout of the release tag (or that merged commit), over the service entry you already have:
 
 ```sh
 node lazurio/teams/henry-profile.mjs --host SSH_ALIAS            # reads only
