@@ -584,10 +584,6 @@ export class GithubIntake {
     return afterStop(run, stop, this.now(), this.options.workLive);
   }
 
-  /** A review attempt ended without a verdict on the head. The run's own
-   * blocked comment escalates at once; otherwise the next attempt goes out
-   * after its backoff, with what the last one left, and only the last attempt
-   * escalates. */
   private async afterAttempt(work: {
     record: IntakeRecord; delivery: ReviewDelivery; receipt: RunReceipt | null; pr: z.output<typeof pullSchema>; account: string;
     bot: { id: string; name: string }; summary: PollSummary; deferred: Deferred[]; reviews: () => Promise<z.output<typeof reviewsSchema>>;
@@ -605,7 +601,7 @@ export class GithubIntake {
       return this.deliver(bot, work.deferred, work.summary, {
         ...delivery.record, key: attemptKey(delivery.key, attempt + 1), kind: "review", repository: repo, number, headSha: head, requester: delivery.requester, notesFloor: await this.notesFloor(repo),
         payload: { ...this.payload("review", delivery.reason, account, repo, pr, delivery.requester), ...delivery.extras,
-          attempt: { number: attempt + 1, of: attempts }, previous_attempt: previousAttempt(attempt, record.runId, receipt, notes.progress ?? blocked) },
+          attempt: { number: attempt + 1, of: attempts }, previous_attempt: previousAttempt(attempt, record.runId, receipt, blocked ?? notes.progress) },
       });
     }
     const categories = attemptCategories(attempt, Boolean(blocked), (n) => this.latestRecord(attemptKey(delivery.key, n)), this.options.runState);
