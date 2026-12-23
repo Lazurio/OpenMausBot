@@ -2370,6 +2370,40 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
     expect(keys(h)).toEqual([HEAD_A, `${HEAD_A}~attempt:2`]);
   });
 
+  it("continues a retryable blocked review after backoff, preserves its work and escalates at the limit", async () => {
+    const h = retryHarness({ reviewAttempts: 3 });
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      h.github.comment(pr, "henry-bot", `${blockedMarker(HEAD_A)}\n<!-- lazurio-review: retryable head=${HEAD_A} -->\nChecks pending; visual review done.`);
+      h.end(`run-${attempt}`);
+      await h.intake.pollOnce();
+      if (attempt < 3) {
+        expect(notices(pr)).toHaveLength(0);
+        expect(h.queued).toHaveLength(attempt);
+        h.github.advance(attempt * 10 * 60_000);
+        await h.intake.pollOnce();
+        expect(h.queued).toHaveLength(attempt + 1);
+        expect(h.events()[attempt].previous_attempt.progress_comment.body).toContain("visual review done");
+      }
+    }
+    expect(notices(pr)).toHaveLength(1);
+    expect(h.intake.status()).toMatchObject({ state: "needs_recovery", attempts: { "acme/app#7": 3 } });
+  });
+
+  it("does not retry a blocked review marked for a different head", async () => {
+    const h = retryHarness();
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    h.github.comment(pr, "henry-bot", `${blockedMarker(HEAD_A)}\n<!-- lazurio-review: retryable head=${HEAD_B} -->\nNo access.`);
+    h.end("run-1");
+    await h.intake.pollOnce();
+    h.github.advance(60 * 60_000);
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(1);
+    expect(notices(pr)).toHaveLength(1);
+  });
+
   it("escalates at once, without waiting or retrying, when the run said on this head that it is blocked", async () => {
     const h = retryHarness({ escalate: "matej" });
     const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
@@ -2474,7 +2508,7 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
   it("tells every run that ends blocked to post its own blocked comment, and upgrades a webhook holding the instructions shipped before", () => {
     expect(INTAKE_WEBHOOK_PROMPT).toContain("Every run that ends blocked posts this comment itself, even when an earlier run already posted one for the same head: only the current run's comment counts.");
     expect(INTAKE_WEBHOOK_PROMPT).not.toContain("exactly one pull request comment");
-    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)).toContain(`or exactly one pull request comment whose first line is ${blockedMarker("HEAD_SHA")}`);
+    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)).toContain("Every run that ends blocked posts this comment itself");
   });
 
   it("reports how long the oldest open review obligation has waited", async () => {

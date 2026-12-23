@@ -1,7 +1,7 @@
 // Lazurio MausBot GitHub intake: the standing instructions of its managed
 // webhook. Trusted text written by this server; everything GitHub returns goes
 // into the UNTRUSTED data block (server/github-intake.ts).
-import { blockedMarker } from "./github-intake-recovery.ts";
+import { blockedMarker, retryableMarker } from "./github-intake-recovery.ts";
 
 const LEGACY_INTAKE_WEBHOOK_PROMPT = [
   "Lazurio MausBot GitHub intake: one pull request needs this team. The event data names it (repository, number, url, head_sha), the trigger kind and why it was picked. Handle it according to your standing instructions.",
@@ -54,8 +54,14 @@ const reviewEndings = (blockedEnding: string) => [
 
 const ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT = reviewEndings(`exactly one pull request comment whose first line is ${blockedMarker("HEAD_SHA")} with head_sha in place of HEAD_SHA, followed by one sentence: why it is blocked and what is needed from whom.`);
 
-export const INTAKE_WEBHOOK_PROMPT = reviewEndings(`a pull request comment of its own whose first line is ${blockedMarker("HEAD_SHA")} with head_sha in place of HEAD_SHA, followed by one sentence: why it is blocked and what is needed from whom. Every run that ends blocked posts this comment itself, even when an earlier run already posted one for the same head: only the current run's comment counts.`);
+const OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT = reviewEndings(`a pull request comment of its own whose first line is ${blockedMarker("HEAD_SHA")} with head_sha in place of HEAD_SHA, followed by one sentence: why it is blocked and what is needed from whom. Every run that ends blocked posts this comment itself, even when an earlier run already posted one for the same head: only the current run's comment counts.`);
+
+export const INTAKE_WEBHOOK_PROMPT = [
+  OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT,
+  "- A required check still queued or running is temporary. Continue the independent review while it runs, then wait using timeout 10m gh pr checks NUMBER --repo REPOSITORY --required --watch --interval 10. Re-read the current head and check results before submitting a verdict. Do not treat a failed check as pending or approve without the required evidence.",
+  `- If required checks are still pending after the bounded wait, or your own review is incomplete and can be continued without a person's decision, post the blocked comment with ${retryableMarker("HEAD_SHA")} as its second line, substituting head_sha, followed by the concrete remaining steps. The intake continues after backoff within its configured attempt limit. Never use this retryable marker for missing rights, unavailable source material, independent-review conflicts, human sensory review or another person's decision: name the next owner and escalate those immediately.`,
+].join("\n");
 
 /** Instructions this server shipped earlier: a webhook still holding one of
  * them is upgraded; operator-authored text is kept. */
-export const SHIPPED_INTAKE_WEBHOOK_PROMPTS: readonly string[] = [LEGACY_INTAKE_WEBHOOK_PROMPT, REVIEW_PUBLISH_INTAKE_WEBHOOK_PROMPT, PER_ENVIRONMENT_DEPLOYMENT_INTAKE_WEBHOOK_PROMPT, DEPLOYMENT_FACTS_INTAKE_WEBHOOK_PROMPT, ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT];
+export const SHIPPED_INTAKE_WEBHOOK_PROMPTS: readonly string[] = [LEGACY_INTAKE_WEBHOOK_PROMPT, REVIEW_PUBLISH_INTAKE_WEBHOOK_PROMPT, PER_ENVIRONMENT_DEPLOYMENT_INTAKE_WEBHOOK_PROMPT, DEPLOYMENT_FACTS_INTAKE_WEBHOOK_PROMPT, ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT];
