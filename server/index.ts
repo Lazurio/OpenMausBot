@@ -491,6 +491,7 @@ import { createStatusRoutes } from "./routes/status.ts";
 import { createLiveRoutes } from "./routes/live.ts";
 import { createLazurioGithubIntake } from "./routes/github-intake.ts";
 import { createLazurioWhatsappIntake } from "./routes/whatsapp-intake.ts";
+import { createTeamTextsRoutes } from "./routes/lazurio-team-texts.ts";
 import { createNotificationRoutes } from "./routes/notifications.ts";
 import { createTodayRoutes } from "./routes/today.ts"; import { createSidebarSectionRoutes } from "./routes/sidebar-sections.ts";
 import { createToolTimingRoute, createUsageRoutes } from "./routes/usage.ts";
@@ -9572,6 +9573,7 @@ const reconcilePersonQuestions = async () => {
 };
 setInterval(() => { void reconcilePersonQuestions(); }, 60_000).unref();
 void reconcilePersonQuestions();
+ROUTES.push(createTeamTextsRoutes({ store, botHasActiveTurn, threadBusy, changed: (bot) => broadcast({ kind: "bot", bot: wireBot(bot) }) }));
 ROUTES.push(createLazurioBrowserRoutes({ browser: environmentBrowser, liveBot: (id) => Boolean(store.bot(id)) && !store.bot(id)!.hidden, audience: (auth) => stripAudienceOf(viewerFor(auth), visibleTo(viewerFor(auth))) }));
 ROUTES.push(createRoomHoldRoutes({
   group: (id) => store.group(id),

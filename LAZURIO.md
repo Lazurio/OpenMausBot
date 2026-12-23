@@ -431,7 +431,10 @@ that the server starts no browser or agent-browser process.
   on an explicit instruction. Releases ship it at `package/lazurio/teams/`,
   so an Environment imports it from the installed release (Templates →
   Import, or `POST /api/teams/import`) and points `OMB_GITHUB_INTAKE_BOT` at
-  the leader. Another persona imports the same file and renames the leader;
+  the leader. A later release reaches an imported team through
+  `lazurio/teams/henry-profile.mjs`
+  ([`docs/lazurio-henry-profile.md`](docs/lazurio-henry-profile.md)).
+  Another persona imports the same file and renames the leader;
   nothing in the instructions names the persona. Steward teams run on
   **Full access, without a sandbox** (Organization Admin decision of
   2026-10-01, issue #3): the Environment, one Machine with one operator, is

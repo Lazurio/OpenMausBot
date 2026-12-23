@@ -99,7 +99,7 @@ test ! -d "$pkg/node_modules"
 for layer in enterprise dist-server/enterprise; do
   if [[ -e "$pkg/$layer" ]]; then echo "archive contains the enterprise layer: package/$layer" >&2; exit 1; fi
 done
-for required in cli.js dist-server/index.js dist-server/openmausbot.js dist/index.html package.json LICENSE lazurio/teams/steward.openmaus.json \
+for required in cli.js dist-server/index.js dist-server/openmausbot.js dist/index.html package.json LICENSE lazurio/teams/steward.openmaus.json lazurio/teams/henry-profile.mjs lazurio/teams/henry.profile.json \
   LICENSES/lazurio-browser-contract/LICENSE LICENSES/lazurio-browser-contract/NOTICE; do
   test -f "$pkg/$required" || { echo "archive is missing package/$required" >&2; exit 1; }
 done
