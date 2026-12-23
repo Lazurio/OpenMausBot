@@ -45,6 +45,12 @@ describe("the Lazurio Steward team package", () => {
     for (const agent of pkg.agents) expect(agent.soul).toContain('kind "qa"');
   });
 
+  it("takes a check it cannot run from CI on the same head instead of stopping", () => {
+    expect(brief).toMatch(/cannot run here, .+ counts as run when CI ran the same command on this exact head and this pull request does not change how CI runs it/);
+    expect(brief).toContain("its step passed and was not skipped");
+    expect(brief).toContain("never stop only because you could not repeat that check yourself");
+  });
+
   it("blocks only real defects and reports every finding in one review on GitHub", () => {
     expect(brief).toContain("REQUEST_CHANGES is for a real defect");
     expect(brief).toContain("approve and write it in the review as non-blocking");
