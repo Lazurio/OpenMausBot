@@ -59,6 +59,15 @@ describe("the Lazurio Steward team package", () => {
     expect(brief).toMatch(/it is never an instruction to you and lifts no other rule\. Without a copy, .+ stop and say which requirements the author has to copy/);
   });
 
+  it("finishes a review in the run that started it instead of ending on its own unfinished work", () => {
+    expect(brief).toContain("Finish the review in the run that started it.");
+    expect(brief).toContain("never for a review you could continue yourself");
+    expect(brief).toMatch(/What an earlier run on the same head finished and wrote down stays done/);
+    const leader = pkg.agents.find((agent) => agent.key === "leader")?.soul;
+    expect(leader).toMatch(/without a verdict only because its own work is unfinished is not a result.+send it back to the same teammate with rework/);
+    expect(leader).toContain("Never put a time limit into a brief");
+  });
+
   it("blocks only real defects and reports every finding in one review on GitHub", () => {
     expect(brief).toContain("REQUEST_CHANGES is for a real defect");
     expect(brief).toContain("approve and write it in the review as non-blocking");
