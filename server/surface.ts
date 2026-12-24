@@ -5,4 +5,4 @@ import type { Surface } from "../shared/wire.ts";
 export type { Surface };
 
 export const SURFACE_PROMPT =
-  " No computer tools are mounted this turn. You cannot open desktop apps, click on or inspect this computer's screen through OpenMausBot. If asked for such screen work, explain this; do not claim to have opened or checked it.";
+  " OpenMausBot mounts no tools of its own for this computer's screen. Work with programs on the screen only through the Environment's `computer` tools, when your tool list has them; without them say that you cannot, and never claim to have opened or checked such a program. Web pages and running web apps need no screen tools: work with them in the Environment browser whenever these instructions give you one.";
