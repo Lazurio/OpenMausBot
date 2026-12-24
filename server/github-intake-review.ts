@@ -29,7 +29,7 @@ export const eventsSchema = z.array(z.object({
 export const commitSchema = z.object({ commit: z.object({ committer: z.object({ date: z.string().optional() }).nullable().optional() }) });
 
 type GithubUser = z.output<typeof login>;
-type GithubReview = z.output<typeof reviewsSchema>[number];
+export type GithubReview = z.output<typeof reviewsSchema>[number];
 type GithubIssueEvent = z.output<typeof eventsSchema>[number];
 type IsAccount = (user: GithubUser | null | undefined) => boolean;
 
