@@ -61,6 +61,11 @@
       "brief": "44555ebfa3fbb36744c0ebdacbf1aad14698b0c73d3d3061dad7a55a5f5aab58",
       "leader": "b014600312a5940f1b4ddc1df36f96e36825bd290ac0890f8c23a1901be119f6",
       "worker": "f1f397a438ed6de86b3729c8741fa094856b3f8a162975ecc83cc871de9db6f4"
+   ,
+    "1.1.9": {
+      "brief": "08b7a3ed7aa7078e70ec2ea93f39fbc62744657b75d0cf52070a1ae79c1e1983",
+      "leader": "65dbce9a3d5f5e97d54b29580a174817bf4ccf8e1ed3424ff8daf9bd44c58921",
+      "worker": "f1f397a438ed6de86b3729c8741fa094856b3f8a162975ecc83cc871de9db6f4"
     }
   }
 }
