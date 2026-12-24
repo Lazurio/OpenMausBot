@@ -68,6 +68,12 @@ describe("the Lazurio Steward team package", () => {
     expect(leader).toContain("Never put a time limit into a brief");
   });
 
+  it("tries the Environment browser before it calls a tool unavailable", () => {
+    expect(brief).toMatch(/you have a browser in this run.+`agent-browser` from your shell/);
+    expect(brief).toMatch(/Never call a tool unavailable, the browser included, before you ran it in this run\..+quotes the command and its error/);
+    expect(pkg.agents.find((agent) => agent.key === "leader")?.soul).toMatch(/a tool was unavailable but quotes no command and error from its own run\. Never tell a teammate that a tool is missing/);
+  });
+
   it("blocks only real defects and reports every finding in one review on GitHub", () => {
     expect(brief).toContain("REQUEST_CHANGES is for a real defect");
     expect(brief).toContain("approve and write it in the review as non-blocking");
