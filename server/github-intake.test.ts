@@ -2498,6 +2498,37 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
     expect(notices(pr)).toHaveLength(0);
   });
 
+  it("continues the unfinished review of the same head when a new request comes, and starts afresh after a verdict or on a new head", async () => {
+    const h = retryHarness({ reviewAttempts: 1 });
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    expect(h.events()[0]).not.toHaveProperty("previous_attempt");
+    h.github.comment(pr, "henry-bot", `${blockedMarker(HEAD_A)}\n<!-- lazurio-review: retryable head=${HEAD_A} -->\nSheets 1 to 4 are done, 5 to 8 are left.`);
+    h.end("run-1");
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "needs_recovery" });
+    // The notice and the needs_recovery record are newer than the note; the request still carries the note.
+    h.github.advance(3 * 60_000);
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(2);
+    expect(h.events()[1].previous_attempt).toMatchObject({ attempt: 1, run_id: "run-1", progress_comment: { body: expect.stringContaining("5 to 8 are left") } });
+
+    h.github.review(pr, "henry-bot", "CHANGES_REQUESTED");
+    h.end("run-2");
+    await h.intake.pollOnce();
+    h.github.advance(3 * 60_000);
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(3);
+    expect(h.events()[2]).not.toHaveProperty("previous_attempt");
+    h.end("run-3");
+    h.github.push(pr, HEAD_B);
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(4);
+    expect(h.events()[3]).not.toHaveProperty("previous_attempt");
+  });
+
   it("tells the instructions how a run ends and how a later attempt continues", () => {
     expect(INTAKE_WEBHOOK_PROMPT).toContain(blockedMarker("HEAD_SHA"));
     expect(INTAKE_WEBHOOK_PROMPT).toContain("Read previous_attempt and its progress_comment first");
@@ -2509,6 +2540,9 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
     expect(INTAKE_WEBHOOK_PROMPT).toContain("Every run that ends blocked posts this comment itself, even when an earlier run already posted one for the same head: only the current run's comment counts.");
     expect(INTAKE_WEBHOOK_PROMPT).not.toContain("exactly one pull request comment");
     expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)).toContain("Every run that ends blocked posts this comment itself");
+    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)).toContain("or your own review is incomplete and can be continued without a person's decision, post the blocked comment");
+    expect(INTAKE_WEBHOOK_PROMPT).not.toContain("your own review is incomplete");
+    expect(INTAKE_WEBHOOK_PROMPT).toContain("Your own unfinished review is not a blocker and never ends a run");
   });
 
   it("reports how long the oldest open review obligation has waited", async () => {

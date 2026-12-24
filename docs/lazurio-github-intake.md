@@ -484,7 +484,11 @@ comment counts (Blocked ends it, below). Any other ending, a comment like
   split a large diff by groups of files across the team. The intake reads the
   conversation (`issues/{n}/comments?since=…`) once per ended run, the last
   attempt included, so its blocked comment is named too.
-- **Temporary blockers continue.** While required checks run, the team continues independent review and then waits at most ten minutes for them. If checks remain pending, or the review can continue without another person, its own blocked comment puts `<!-- lazurio-review: retryable head=<head sha> -->` on the second line. Only that exact marker for the current head permits the next attempt after the normal backoff, up to the configured limit. The previous blocked note carries the remaining work into the next attempt. Failed checks are not pending checks. Missing rights, inaccessible source material, conflicts of independence and human decisions never use this marker. Older blocked comments without it still escalate immediately; renew the GitHub review request after resolving their cause.
+- **A new request continues too.** A new review request on a head whose last
+  run ended without a verdict starts at the first attempt and carries
+  `previous_attempt` in the same form, so a repeated request does not throw
+  finished work away. After a verdict, or on a new head, there is none.
+- **Temporary blockers continue.** While required checks run, the team continues independent review and then waits at most ten minutes for them. If checks remain pending, or a tool still fails for now, its own blocked comment puts `<!-- lazurio-review: retryable head=<head sha> -->` on the second line. Only that exact marker for the current head permits the next attempt after the normal backoff, up to the configured limit. The previous blocked note carries the remaining work into the next attempt. A review the team merely has not finished is no such blocker: it goes on in the same run until the verdict. Failed checks are not pending checks. Missing rights, inaccessible source material, conflicts of independence and human decisions never use this marker. Older blocked comments without it still escalate immediately; renew the GitHub review request after resolving their cause.
 - **Other blockers end it.** A blocked comment without the retryable second line for this head, posted by the
   attempt itself, means the cause is one a retry does not fix: the intake
   escalates at once, with no backoff and no further attempt. Which comment

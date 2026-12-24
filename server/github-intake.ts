@@ -550,7 +550,7 @@ export class GithubIntake {
         } else {
           done = this.deliver(bot, deferred, summary, {
             key: plan.key, kind: "review", repository: repo, number, headSha: head, requester: plan.requester, ...plan.record, notesFloor: await this.notesFloor(repo),
-            payload: { ...this.payload("review", plan.reason, account, repo, pr, plan.requester), ...plan.extras },
+            payload: { ...this.payload("review", plan.reason, account, repo, pr, plan.requester), ...plan.extras, ...await this.unfinished(pr, repo, number, account, reviews) },
           }) && done;
         }
       }
@@ -614,6 +614,21 @@ export class GithubIntake {
       ? { key: `qa-notice:${repo}#${number}@${head}`, lead: qaRecoveryLead(head), body, what: "QA evidence is missing" }
       : endedReview(repo, number, head, body));
     return true;
+  }
+
+  /** A new request for a head whose last run ended without a verdict: its event says how that run ended and what it left, like a later attempt's. */
+  private async unfinished(pr: z.output<typeof pullSchema>, repo: string, number: number, account: string, reviews: () => Promise<z.output<typeof reviewsSchema>>): Promise<Record<string, JsonValue>> {
+    if (this.config.qaAccountId) return {};
+    const last = [...this.state.records].reverse().find((entry) => entry.kind === "review" && HANDED_OVER.includes(entry.outcome) &&
+      entry.repository.toLowerCase() === repo.toLowerCase() && entry.number === number && entry.headSha === pr.head.sha);
+    if (!last) return {};
+    // A run's later record (needs_recovery) is newer than its notes: the delivery's own record says since when they count.
+    const delivered = this.state.records.find((entry) => entry.key === last.key) ?? last;
+    const verdict = (await reviews()).some((review) => sameLogin(review.user?.login, account) && review.commit_id === pr.head.sha &&
+      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state) && Date.parse(review.submitted_at ?? "") >= delivered.at);
+    if (verdict) return {};
+    const { blocked, progress } = await this.readNotes({ record: last, pr, account, reviews }, { notesFloor: delivered.notesFloor, deliveredAt: delivered.at });
+    return { previous_attempt: previousAttempt(attemptOf(last.key), last.runId, this.receipt(last.runId), blocked ?? progress) };
   }
 
   /** The account's comments and review bodies since the head was first handed over; one read per ended run. */

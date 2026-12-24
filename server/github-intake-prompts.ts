@@ -56,12 +56,19 @@ const ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT = reviewEndings(`exactly one pul
 
 const OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT = reviewEndings(`a pull request comment of its own whose first line is ${blockedMarker("HEAD_SHA")} with head_sha in place of HEAD_SHA, followed by one sentence: why it is blocked and what is needed from whom. Every run that ends blocked posts this comment itself, even when an earlier run already posted one for the same head: only the current run's comment counts.`);
 
-export const INTAKE_WEBHOOK_PROMPT = [
+const continuedPrompt = (retryable: string, left: string) => [
   OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT,
   "- A required check still queued or running is temporary. Continue the independent review while it runs, then wait using timeout 10m gh pr checks NUMBER --repo REPOSITORY --required --watch --interval 10. Re-read the current head and check results before submitting a verdict. Do not treat a failed check as pending or approve without the required evidence.",
-  `- If required checks are still pending after the bounded wait, or your own review is incomplete and can be continued without a person's decision, post the blocked comment with ${retryableMarker("HEAD_SHA")} as its second line, substituting head_sha, followed by the concrete remaining steps. The intake continues after backoff within its configured attempt limit. Never use this retryable marker for missing rights, unavailable source material, independent-review conflicts, human sensory review or another person's decision: name the next owner and escalate those immediately.`,
+  `- ${retryable}, post the blocked comment with ${retryableMarker("HEAD_SHA")} as its second line, substituting head_sha, followed by ${left}. The intake continues after backoff within its configured attempt limit. Never use this retryable marker for missing rights, unavailable source material, independent-review conflicts, human sensory review or another person's decision: name the next owner and escalate those immediately.`,
+].join("\n");
+
+const UNFINISHED_RETRYABLE_INTAKE_WEBHOOK_PROMPT = continuedPrompt("If required checks are still pending after the bounded wait, or your own review is incomplete and can be continued without a person's decision", "the concrete remaining steps");
+
+export const INTAKE_WEBHOOK_PROMPT = [
+  continuedPrompt("If required checks are still pending after the bounded wait, or a tool still fails for now after you tried to fix it", "what is finished, with its result, and the concrete remaining steps"),
+  "- Your own unfinished review is not a blocker and never ends a run: no run is cut off after a few minutes, so continue in this run until the verdict, also when many files, images or states are left.",
 ].join("\n");
 
 /** Instructions this server shipped earlier: a webhook still holding one of
  * them is upgraded; operator-authored text is kept. */
-export const SHIPPED_INTAKE_WEBHOOK_PROMPTS: readonly string[] = [LEGACY_INTAKE_WEBHOOK_PROMPT, REVIEW_PUBLISH_INTAKE_WEBHOOK_PROMPT, PER_ENVIRONMENT_DEPLOYMENT_INTAKE_WEBHOOK_PROMPT, DEPLOYMENT_FACTS_INTAKE_WEBHOOK_PROMPT, ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT];
+export const SHIPPED_INTAKE_WEBHOOK_PROMPTS: readonly string[] = [LEGACY_INTAKE_WEBHOOK_PROMPT, REVIEW_PUBLISH_INTAKE_WEBHOOK_PROMPT, PER_ENVIRONMENT_DEPLOYMENT_INTAKE_WEBHOOK_PROMPT, DEPLOYMENT_FACTS_INTAKE_WEBHOOK_PROMPT, ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, UNFINISHED_RETRYABLE_INTAKE_WEBHOOK_PROMPT];
