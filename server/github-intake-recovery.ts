@@ -2,7 +2,7 @@
 // a verdict. The intake (server/github-intake.ts) asks GitHub and delivers;
 // the contract is docs/lazurio-github-intake.md and server/github-intake.test.ts.
 import type { Notice } from "./github-intake-assignment.ts";
-import { ACTIVE_RUN, obligationOf } from "./github-intake-review.ts";
+import { ACTIVE_RUN, obligationOf, type GithubReview } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
 
 /** What the intake reads of a native run: the server's routine run record. */
@@ -137,11 +137,29 @@ export function teamNotes(notes: { comments: readonly Note[]; reviews: readonly 
 /** The highest issue comment id among a repository's newest comments: the floor an attempt's blocked comment must exceed. */
 export const notesFloorOf = (newest: ReadonlyArray<{ id: number }>): number => Math.max(0, ...newest.map((comment) => comment.id));
 
+/** Outcomes of a record whose event reached the team. */
+export const HANDED_OVER: readonly string[] = ["delivered", "duplicate", "needs_recovery"];
+
+interface HandedOver { kind: string; outcome: string; repository: string; number: number; headSha?: string; at: number }
+const reviewOf = (entry: HandedOver, repository: string, number: number, head: string): boolean =>
+  entry.kind === "review" && HANDED_OVER.includes(entry.outcome) &&
+  entry.repository.toLowerCase() === repository.toLowerCase() && entry.number === number && entry.headSha === head;
+
 /** Since when the account's notes on this head count: a minute before the head was first handed over. */
-export function headSince(records: ReadonlyArray<{ kind: string; outcome: string; repository: string; number: number; headSha?: string; at: number }>, pull: { repository: string; number: number; at: number }, head: string): number {
-  return Math.min(pull.at, ...records.filter((entry) => entry.kind === "review" && ["delivered", "duplicate", "needs_recovery"].includes(entry.outcome) &&
-    entry.repository.toLowerCase() === pull.repository.toLowerCase() && entry.number === pull.number && entry.headSha === head).map((entry) => entry.at)) - 60_000;
+export function headSince(records: readonly HandedOver[], pull: { repository: string; number: number; at: number }, head: string): number {
+  return Math.min(pull.at, ...records.filter((entry) => reviewOf(entry, pull.repository, pull.number, head)).map((entry) => entry.at)) - 60_000;
 }
+
+/** The last review handed over for this head. `delivered` is its first record: a later needs_recovery record is newer than the run's notes. */
+export function lastHandedOver<T extends HandedOver & { key: string }>(records: readonly T[], repository: string, number: number, head: string): { last: T; delivered: T } | null {
+  const last = records.filter((entry) => reviewOf(entry, repository, number, head)).at(-1);
+  return last ? { last, delivered: records.find((entry) => entry.key === last.key) ?? last } : null;
+}
+
+/** Whether the account gave a verdict on this head since `since`; a dismissed one was given too. */
+export const hasVerdict = (reviews: readonly GithubReview[], account: string, head: string, since: number): boolean =>
+  reviews.some((review) => review.user?.login?.toLowerCase() === account.toLowerCase() && review.commit_id === head &&
+    ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state) && Date.parse(review.submitted_at ?? "") >= since);
 
 /** `previous_attempt` of the next attempt's event: how the last one ended and what it left. */
 export function previousAttempt(attempt: number, runId: string | undefined, run: RunReceipt | null, progress: TeamNote | undefined): Record<string, JsonValue> {

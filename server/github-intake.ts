@@ -24,7 +24,7 @@ import { INTAKE_DEFAULTS, repoPatternRegex, type GithubIntakeConfig } from "./gi
 import { approvalPayload, approvalRecord, deploymentDecision, deploymentFacts, deploymentReads, pendingApprovals, runPull } from "./github-intake-deployments.ts";
 import { hasPublishMarker, PUBLISH_MARKER } from "./github-intake-marker.ts";
 import { INTAKE_WEBHOOK_PROMPT, QA_INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
-import { afterStop, answeredKey, attemptCategories, endedReview, headSince, notesFloorOf, oldestOwed, previousAttempt, qaRecoveryLead, recoveryLead, recoveryNotice, retryableBlock, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
+import { afterStop, answeredKey, attemptCategories, endedReview, HANDED_OVER, hasVerdict, headSince, lastHandedOver, notesFloorOf, oldestOwed, previousAttempt, qaRecoveryLead, recoveryLead, recoveryNotice, retryableBlock, retryAt, runStanding, teamNotes, type AttemptFloor, type ProgressAt, type RunReceipt, type TeamNotes, type WorkLive } from "./github-intake-recovery.ts";
 import { assignmentFacts, assignmentRefusal, latestAssignment, endedCompletion, handoffOf, independentlyApproved, ownPullRequest, refusedAssignment, type Notice } from "./github-intake-assignment.ts";
 import { ACTIVE_RUN, attemptKey, attemptOf, commitSchema, deliveryConcerns, deliveryIdFor, eventsSchema, login, reviewPlan, reviewsSchema, type ReviewDelivery, type ReviewReads } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
@@ -84,7 +84,6 @@ const permissionSchema = z.object({ permission: z.string().optional(), role_name
 export type IntakeKind = "review" | "publish" | "deployment";
 export const INTAKE_OUTCOMES = ["delivered", "duplicate", "already_reviewed", "needs_human_approval", "ignored", "needs_recovery", "notified", "approved", "rejected", "ended"] as const;
 export type IntakeOutcome = (typeof INTAKE_OUTCOMES)[number];
-const HANDED_OVER: readonly IntakeOutcome[] = ["delivered", "duplicate", "needs_recovery"];
 
 export interface IntakeRecord {
   key: string;
@@ -618,15 +617,9 @@ export class GithubIntake {
 
   /** A new request for a head whose last run ended without a verdict: its event says how that run ended and what it left, like a later attempt's. */
   private async unfinished(pr: z.output<typeof pullSchema>, repo: string, number: number, account: string, reviews: () => Promise<z.output<typeof reviewsSchema>>): Promise<Record<string, JsonValue>> {
-    if (this.config.qaAccountId) return {};
-    const last = [...this.state.records].reverse().find((entry) => entry.kind === "review" && HANDED_OVER.includes(entry.outcome) &&
-      entry.repository.toLowerCase() === repo.toLowerCase() && entry.number === number && entry.headSha === pr.head.sha);
-    if (!last) return {};
-    // A run's later record (needs_recovery) is newer than its notes: the delivery's own record says since when they count.
-    const delivered = this.state.records.find((entry) => entry.key === last.key) ?? last;
-    const verdict = (await reviews()).some((review) => sameLogin(review.user?.login, account) && review.commit_id === pr.head.sha &&
-      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state) && Date.parse(review.submitted_at ?? "") >= delivered.at);
-    if (verdict) return {};
+    const ended = this.config.qaAccountId ? null : lastHandedOver(this.state.records, repo, number, pr.head.sha);
+    if (!ended || hasVerdict(await reviews(), account, pr.head.sha, ended.delivered.at)) return {};
+    const { last, delivered } = ended;
     const { blocked, progress } = await this.readNotes({ record: last, pr, account, reviews }, { notesFloor: delivered.notesFloor, deliveredAt: delivered.at });
     return { previous_attempt: previousAttempt(attemptOf(last.key), last.runId, this.receipt(last.runId), blocked ?? progress) };
   }
