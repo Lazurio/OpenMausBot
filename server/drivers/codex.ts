@@ -71,7 +71,7 @@ function missingNativeCodexThread(error: unknown, cursor: string): boolean {
 
 /** The one stored provider a thread may keep when the person's selection names another: the retired Lazurio
  * AI pool's id. Machines defines it, once the pool is disconnected, only as OpenAI under the person's own sign-in
- * (no URL, key or token: HumanAndMachine-ai/Machines#1990, #2160), so the thread's turns reach the same
+ * (no URL, key or token: HumanAndMachine-ai/Machines#1990 and HumanAndMachine-ai/Machines#2160), so the thread's turns reach the same
  * OpenAI account the selection names. Every other stored provider is a real switch and is never kept silently. */
 const RETIRED_POOL_PROVIDER = "lazurio-ai-pool";
 
