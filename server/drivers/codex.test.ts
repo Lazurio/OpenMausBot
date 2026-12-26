@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import { NATIVE_DIR } from "../config.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
-import { CodexDriver, codexNativeIncomingLogMessage, codexUpdateCommand } from "./codex.ts";
+import { CodexDriver, codexNativeIncomingLogMessage, codexUpdateCommand, retiredPoolRoutesToOpenAi } from "./codex.ts";
 import { codexCliOverrides } from "./codex-process.ts";
 import { CODEX_SIGN_IN_EXPIRED, codexNotSignedIn, codexSignInRefused, codexUserError } from "./codex-errors.ts";
 import { CODEX_USAGE_LIMIT_REACHED } from "../../shared/codex-usage-limit.ts";
@@ -42,6 +42,9 @@ const CONTROL_PLANE_FIXTURE = {
   OMB_CLOUD_READY_TOKEN: "ready-should-not-leak", OMB_CLOUD_BOOTSTRAP: "bootstrap-should-not-leak",
   OMB_LICENSE_KEY: "license-should-not-leak", OMB_INSTALLATION_CREDENTIAL: "fleet-should-not-leak",
 };
+
+const SAFE_POOL_DEFINITION = JSON.stringify({ "lazurio-ai-pool": { name: "OpenAI", base_url: null, env_key: null, experimental_bearer_token: null, auth: null, wire_api: "responses", http_headers: null, requires_openai_auth: true } });
+const GATEWAY_POOL_DEFINITION = JSON.stringify({ "lazurio-ai-pool": { name: "pool", base_url: "http://127.0.0.1:9/v1", experimental_bearer_token: "synthetic", wire_api: "responses", requires_openai_auth: false } });
 
 describe("CodexDriver.decodeConfig", () => {
   it("makes provider failures actionable without changing billing", () => {
@@ -273,6 +276,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     delete process.env.FAKE_CODEX_INSTRUCTIONS;
     delete process.env.FAKE_CODEX_RESUME_ERROR;
     delete process.env.FAKE_CODEX_THREAD_PROVIDER;
+    delete process.env.FAKE_CODEX_MODEL_PROVIDERS;
     delete process.env.FAKE_CODEX_START_ERROR;
     delete process.env.FAKE_CODEX_RESOLVED_SANDBOX;
     delete process.env.FAKE_CODEX_MCP_START;
@@ -635,6 +639,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const dump = join(scratch, "provider-locked.json");
     process.env.FAKE_CODEX_DUMP = dump;
     process.env.FAKE_CODEX_THREAD_PROVIDER = "lazurio-ai-pool";
+    process.env.FAKE_CODEX_MODEL_PROVIDERS = SAFE_POOL_DEFINITION;
     await instance.adapter.sendTurn({ threadId: "t-provider-locked", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
     await recorder.until((event) => event.type === "turn.completed");
     expect(recorder.events.at(-1)).toMatchObject({ ok: true });
@@ -646,11 +651,31 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(calls.some((call: { method: string }) => call.method === "turn/start")).toBe(true);
   });
 
+  it.each([
+    ["still points the pool id at its gateway", GATEWAY_POOL_DEFINITION],
+    ["defines no pool id", undefined],
+  ])("never continues a pool thread when the configuration %s", async (_label, providers) => {
+    await create({ mode: "resume" });
+    const dump = join(scratch, "provider-unsafe-pool.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_THREAD_PROVIDER = "lazurio-ai-pool";
+    if (providers) process.env.FAKE_CODEX_MODEL_PROVIDERS = providers;
+    process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
+    await instance.adapter.sendTurn({ threadId: "t-provider-unsafe", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.at(-1)).toMatchObject({ ok: false });
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+    const resumes = calls.filter((call: { method: string }) => call.method === "thread/resume");
+    expect(resumes.every((call: { params: { modelProvider?: string } }) => call.params.modelProvider === "openai")).toBe(true);
+    expect(calls.some((call: { method: string }) => call.method === "turn/start")).toBe(false);
+  });
+
   it("never keeps a stored provider other than the retired pool: a real switch fails instead of resuming the old one", async () => {
     await create({ mode: "resume" });
     const dump = join(scratch, "provider-real-switch.json");
     process.env.FAKE_CODEX_DUMP = dump;
     process.env.FAKE_CODEX_THREAD_PROVIDER = "company_gateway";
+    process.env.FAKE_CODEX_MODEL_PROVIDERS = SAFE_POOL_DEFINITION;
     process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
     await instance.adapter.sendTurn({ threadId: "t-provider-switch", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
     await recorder.until((event) => event.type === "turn.completed");
@@ -2680,5 +2705,21 @@ describe("CodexDriver turns (fake app-server)", () => {
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const turnStart = seen.calls.find((c: any) => c.method === "turn/start");
     expect(turnStart.params).not.toHaveProperty("effort");
+  });
+});
+
+describe("retiredPoolRoutesToOpenAi", () => {
+  // Exactly what codex-cli 0.180.0 config/read reports for the definition Machines keeps after a disconnect
+  // (HumanAndMachine-ai/Machines#2160) and for the pool's own client configuration.
+  const disconnected = {"name": "OpenAI", "base_url": null, "model_catalog_url": null, "usage_url": null, "env_key": null, "env_key_instructions": null, "experimental_bearer_token": null, "auth": null, "gateway_oauth": null, "aws": null, "project_id": null, "location": null, "credential_file": null, "wire_api": "responses", "capabilities": null, "query_params": null, "http_headers": null, "env_http_headers": null, "request_max_retries": null, "stream_max_retries": null, "stream_idle_timeout_ms": null, "websocket_connect_timeout_ms": null, "requires_openai_auth": true, "supports_websockets": false, "supports_standalone_web_search": false};
+  const pool = {"name": "pool", "base_url": "http://127.0.0.1:9/v1", "model_catalog_url": null, "usage_url": null, "env_key": null, "env_key_instructions": null, "experimental_bearer_token": "x", "auth": null, "gateway_oauth": null, "aws": null, "project_id": null, "location": null, "credential_file": null, "wire_api": "responses", "capabilities": null, "query_params": null, "http_headers": null, "env_http_headers": null, "request_max_retries": null, "stream_max_retries": null, "stream_idle_timeout_ms": null, "websocket_connect_timeout_ms": null, "requires_openai_auth": false, "supports_websockets": false, "supports_standalone_web_search": false};
+  it("accepts only the disconnected definition", () => {
+    expect(retiredPoolRoutesToOpenAi({ model_providers: { "lazurio-ai-pool": disconnected } })).toBe(true);
+    expect(retiredPoolRoutesToOpenAi({ model_providers: { "lazurio-ai-pool": pool } })).toBe(false);
+    expect(retiredPoolRoutesToOpenAi({ model_providers: {} })).toBe(false);
+    expect(retiredPoolRoutesToOpenAi(undefined)).toBe(false);
+    for (const field of ["base_url", "env_key", "experimental_bearer_token", "auth", "http_headers", "query_params"])
+      expect(retiredPoolRoutesToOpenAi({ model_providers: { "lazurio-ai-pool": { ...disconnected, [field]: "set" } } })).toBe(false);
+    expect(retiredPoolRoutesToOpenAi({ model_providers: { "lazurio-ai-pool": { ...disconnected, requires_openai_auth: false } } })).toBe(false);
   });
 });
