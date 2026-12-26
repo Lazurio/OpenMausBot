@@ -272,6 +272,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     delete process.env.FAKE_CODEX_ASTRA;
     delete process.env.FAKE_CODEX_INSTRUCTIONS;
     delete process.env.FAKE_CODEX_RESUME_ERROR;
+    delete process.env.FAKE_CODEX_THREAD_PROVIDER;
     delete process.env.FAKE_CODEX_START_ERROR;
     delete process.env.FAKE_CODEX_RESOLVED_SANDBOX;
     delete process.env.FAKE_CODEX_MCP_START;
@@ -628,6 +629,49 @@ describe("CodexDriver turns (fake app-server)", () => {
       });
     },
   );
+
+  it("resumes a thread whose stored provider Codex will not change once more without a provider (Machines#1990)", async () => {
+    await create({ mode: "resume" });
+    const dump = join(scratch, "provider-locked.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_THREAD_PROVIDER = "lazurio-ai-pool";
+    await instance.adapter.sendTurn({ threadId: "t-provider-locked", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.at(-1)).toMatchObject({ ok: true });
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+    const resumes = calls.filter((call: { method: string }) => call.method === "thread/resume");
+    expect(resumes.map((call: { params: { modelProvider?: string } }) => call.params.modelProvider)).toEqual(["openai", undefined]);
+    expect(resumes.every((call: { params: { threadId: string } }) => call.params.threadId === "codex-thread-1")).toBe(true);
+    expect(calls.some((call: { method: string }) => call.method === "thread/start")).toBe(false);
+    expect(calls.some((call: { method: string }) => call.method === "turn/start")).toBe(true);
+  });
+
+  it("resumes once with the selected provider when the stored thread already uses it", async () => {
+    await create({ mode: "resume" });
+    const dump = join(scratch, "provider-same.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_THREAD_PROVIDER = "openai";
+    await instance.adapter.sendTurn({ threadId: "t-provider-same", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.at(-1)).toMatchObject({ ok: true });
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+    const resumes = calls.filter((call: { method: string }) => call.method === "thread/resume");
+    expect(resumes.map((call: { params: { modelProvider?: string } }) => call.params.modelProvider)).toEqual(["openai"]);
+  });
+
+  it("does not retry without a provider on another resume rejection", async () => {
+    await create({ mode: "resume" });
+    const dump = join(scratch, "provider-other-error.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_RESUME_ERROR = JSON.stringify({ code: -32600, message: "This chat uses model provider “lazurio-ai-pool”, which is no longer configured." });
+    process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
+    await instance.adapter.sendTurn({ threadId: "t-provider-gone", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.at(-1)).toMatchObject({ ok: false });
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+    const resumes = calls.filter((call: { method: string }) => call.method === "thread/resume");
+    expect(resumes.every((call: { params: { modelProvider?: string } }) => call.params.modelProvider === "openai")).toBe(true);
+  });
 
   it.each([false, true])("preserves the complete resolved sandbox (resumed=%s)", async (resumed) => {
     await create({ mode: "resume" });

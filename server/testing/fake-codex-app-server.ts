@@ -27,6 +27,7 @@
 //   FAKE_CODEX_ACCOUNT_EMAIL  synthetic ChatGPT identity (default ada@example.test)
 //   FAKE_CODEX_ACCOUNT_MODE  chatgpt (default) | api-key | none | unsupported | error | hang
 //   FAKE_CODEX_RESUME_ERROR  JSON-RPC error rejecting thread/resume
+//   FAKE_CODEX_THREAD_PROVIDER  the stored thread's model provider: thread/resume naming another one is refused as Codex does
 //   FAKE_CODEX_ARCHIVED  "1": thread/resume says the session is archived until thread/unarchive; "unarchive-fails": unarchive is refused too
 //   FAKE_CODEX_STARTUP_DELAY_MS  hold the initialize reply this long, like a loaded host
 //   FAKE_CODEX_STARTUP_LOG  append {pid, at, event: "initialize" | "turn/start"} per launch
@@ -532,6 +533,8 @@ process.stdin.on("data", (chunk) => {
         resumedThread = msg.params?.threadId ?? null;
         if (process.env.FAKE_CODEX_RESUME_ERROR) {
           out({ jsonrpc: "2.0", id: msg.id, error: JSON.parse(process.env.FAKE_CODEX_RESUME_ERROR) });
+        } else if (process.env.FAKE_CODEX_THREAD_PROVIDER && msg.params?.modelProvider && msg.params.modelProvider !== process.env.FAKE_CODEX_THREAD_PROVIDER) {
+          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: `failed to load configuration: Cannot change this thread's model provider from \`${process.env.FAKE_CODEX_THREAD_PROVIDER}\` to \`${msg.params.modelProvider}\` on resume.` } });
         } else if (process.env.FAKE_CODEX_ARCHIVED && !unarchived) {
           const id = msg.params?.threadId;
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.` } });
