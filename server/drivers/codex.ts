@@ -78,6 +78,22 @@ const RETIRED_POOL_PROVIDER = "lazurio-ai-pool";
 /** Codex refuses to switch a stored thread of the retired pool to the selected provider on resume (codex-cli
  * 0.178.0 and 0.180.0): "failed to load configuration: Cannot change this thread's model provider from `a` to `b`
  * on resume." Only `a` = the retired pool counts. */
+/** Whether Codex's effective configuration (config/read) defines the retired pool id only as OpenAI under the
+ * person's own sign-in, as Machines leaves it after the pool is disconnected: OpenAI auth and no URL, token, key,
+ * credential, cloud account or header of its own. A configuration that still points the id at the pool's gateway,
+ * or carries no definition, is never used to continue a thread. */
+const ROUTING_FIELDS = [
+  "base_url", "model_catalog_url", "usage_url", "env_key", "experimental_bearer_token", "auth", "gateway_oauth",
+  "aws", "project_id", "location", "credential_file", "query_params", "http_headers", "env_http_headers",
+] as const;
+export function retiredPoolRoutesToOpenAi(effectiveConfig: unknown): boolean {
+  const providers = (effectiveConfig as { model_providers?: unknown } | null | undefined)?.model_providers;
+  const provider = providers && typeof providers === "object" ? (providers as Record<string, unknown>)[RETIRED_POOL_PROVIDER] : undefined;
+  if (!provider || typeof provider !== "object") return false;
+  const fields = provider as Record<string, unknown>;
+  return fields.requires_openai_auth === true && ROUTING_FIELDS.every((field) => fields[field] === undefined || fields[field] === null);
+}
+
 const poolLockedNativeCodexThread = (error: unknown): boolean => {
   if (!(error instanceof CodexRpcError) || error.code !== -32600) return false;
   const match = /Cannot change this thread's model provider from `([^`]+)` to `[^`]+` on resume/.exec(error.message);
@@ -1302,10 +1318,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ...approvalParams.thread,
           });
           // A thread started on the retired Lazurio AI pool keeps that provider id, and Codex refuses to change it
-          // on resume (HumanAndMachine-ai/Machines#1990). Only for that id, which Machines defines as OpenAI under
-          // the person's own sign-in, resume once more without a provider. Any other stored provider stays an error.
+          // on resume (HumanAndMachine-ai/Machines#1990). Only for that id, and only when the effective
+          // configuration read above defines it as OpenAI under the person's own sign-in, resume once more
+          // without a provider. Any other stored provider or definition stays an error.
           const resumeThread = () => resumeWith(selection.modelProvider).catch((error) =>
-            selection.modelProvider === OFFICIAL_CODEX_PROVIDER && poolLockedNativeCodexThread(error)
+            selection.modelProvider === OFFICIAL_CODEX_PROVIDER && poolLockedNativeCodexThread(error) &&
+              retiredPoolRoutesToOpenAi(effectiveConfig)
               ? resumeWith(null) : Promise.reject(error));
           // An archived session is unarchived and resumed; if that fails it is rebuilt like a missing one.
           const resumeUnarchived = () => resumeThread().catch((error) => !archivedNativeCodexThread(error, cursor) ? Promise.reject(error)
