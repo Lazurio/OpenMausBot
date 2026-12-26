@@ -69,6 +69,12 @@ function missingNativeCodexThread(error: unknown, cursor: string): boolean {
     error.message === `no rollout found for thread id ${cursor}`;
 }
 
+/** Codex refuses to switch a stored thread to another model provider on resume (codex-cli 0.178.0 and 0.180.0):
+ * "failed to load configuration: Cannot change this thread's model provider from `a` to `b` on resume." */
+const providerLockedNativeCodexThread = (error: unknown): boolean =>
+  error instanceof CodexRpcError && error.code === -32600 &&
+  /Cannot change this thread's model provider from `[^`]+` to `[^`]+` on resume/.test(error.message);
+
 /** Codex refuses to resume an archived session: "session <id> is archived. Run `codex unarchive <id>` to unarchive it first." */
 const archivedNativeCodexThread = (error: unknown, cursor: string): boolean =>
   error instanceof CodexRpcError && error.message.includes(cursor) && /\bis archived\b/.test(error.message);
@@ -1278,14 +1284,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         let rebuiltFromReplay = false;
         let promptText = turn.text;
         if (cursor) {
-          const resumeThread = () => request("thread/resume", {
+          const resumeWith = (modelProvider: string | null) => request("thread/resume", {
             ...threadConfig,
             threadId: cursor,
             developerInstructions,
             model: selection.model,
-            ...(selection.modelProvider ? { modelProvider: selection.modelProvider } : {}),
+            ...(modelProvider ? { modelProvider } : {}),
             ...approvalParams.thread,
           });
+          // A thread started under another provider keeps it: Codex refuses to change it on resume
+          // (HumanAndMachine-ai/Machines#1990). Resume it once more without a provider, so it runs on its own.
+          const resumeThread = () => resumeWith(selection.modelProvider).catch((error) =>
+            selection.modelProvider && providerLockedNativeCodexThread(error) ? resumeWith(null) : Promise.reject(error));
           // An archived session is unarchived and resumed; if that fails it is rebuilt like a missing one.
           const resumeUnarchived = () => resumeThread().catch((error) => !archivedNativeCodexThread(error, cursor) ? Promise.reject(error)
             : request("thread/unarchive", { threadId: cursor }).then(resumeThread, () => Promise.reject(error)));
