@@ -490,10 +490,17 @@ This procedure requires separate authorization and verification before
 activation. Current mandates remain in force. Approval authority grants
 no dispatch rights.
 
-First test both directions of approval between two authorized founders
-in isolation. Verify that every self-approval fails. Before activation,
-read back the `lazurio-openmausbot-release` environment. Require all existing
-reviewers and the three founders' direct accounts by ID, deployments from
+At decision time and before relying on approval, verify current GitHub
+Owner membership in the organization that owns this repository. Require
+independent evidence of human identity. A GitHub `User` alone is insufficient.
+Stop on missing evidence. Appointment cannot validate an earlier decision.
+Revocation invalidates unused approval.
+
+Test a single available Owner approving an independent team's release.
+Reject self-approval and stale membership. Before activation,
+read back the `lazurio-openmausbot-release` environment. Verify the current
+human Owners and separately authorized technical accounts. Technical
+approval cannot replace an Owner's decision. Allow deployments from
 the `main` branch only, `prevent_self_review: true` and
 `can_admins_bypass: false`. Require independent technical review of the
 same commit separately. GitHub accepts one reviewer, so a passing job
@@ -502,10 +509,10 @@ alone cannot prove both decisions.
 For each attempt verify the repository, version, source SHA, run ID and
 attempt number against trusted records. Identify the requester, original
 actor and rerun initiator (`actor` and `triggering_actor`), including
-the people represented by agents. One independent founder may decide.
+the people represented by agents. One independent Owner may decide.
 Nobody may approve their own work or a run they requested, started or
 retried, even through another account. An agent may approve only on that
-founder's explicit, traceable instruction for this release. Stop on unknown
+Owner's explicit, traceable instruction for this release. Stop on unknown
 identity or changed revision. Recheck every new attempt and retain all
 other release checks.
 
