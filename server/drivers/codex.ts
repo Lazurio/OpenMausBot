@@ -69,11 +69,20 @@ function missingNativeCodexThread(error: unknown, cursor: string): boolean {
     error.message === `no rollout found for thread id ${cursor}`;
 }
 
-/** Codex refuses to switch a stored thread to another model provider on resume (codex-cli 0.178.0 and 0.180.0):
- * "failed to load configuration: Cannot change this thread's model provider from `a` to `b` on resume." */
-const providerLockedNativeCodexThread = (error: unknown): boolean =>
-  error instanceof CodexRpcError && error.code === -32600 &&
-  /Cannot change this thread's model provider from `[^`]+` to `[^`]+` on resume/.test(error.message);
+/** The one stored provider a thread may keep when the person's selection names another: the retired Lazurio
+ * AI pool's id. Machines defines it, once the pool is disconnected, only as OpenAI under the person's own sign-in
+ * (no URL, key or token: HumanAndMachine-ai/Machines#1990, #2160), so the thread's turns reach the same
+ * OpenAI account the selection names. Every other stored provider is a real switch and is never kept silently. */
+const RETIRED_POOL_PROVIDER = "lazurio-ai-pool";
+
+/** Codex refuses to switch a stored thread of the retired pool to the selected provider on resume (codex-cli
+ * 0.178.0 and 0.180.0): "failed to load configuration: Cannot change this thread's model provider from `a` to `b`
+ * on resume." Only `a` = the retired pool counts. */
+const poolLockedNativeCodexThread = (error: unknown): boolean => {
+  if (!(error instanceof CodexRpcError) || error.code !== -32600) return false;
+  const match = /Cannot change this thread's model provider from `([^`]+)` to `[^`]+` on resume/.exec(error.message);
+  return match?.[1] === RETIRED_POOL_PROVIDER;
+};
 
 /** Codex refuses to resume an archived session: "session <id> is archived. Run `codex unarchive <id>` to unarchive it first." */
 const archivedNativeCodexThread = (error: unknown, cursor: string): boolean =>
@@ -1292,10 +1301,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ...(modelProvider ? { modelProvider } : {}),
             ...approvalParams.thread,
           });
-          // A thread started under another provider keeps it: Codex refuses to change it on resume
-          // (HumanAndMachine-ai/Machines#1990). Resume it once more without a provider, so it runs on its own.
+          // A thread started on the retired Lazurio AI pool keeps that provider id, and Codex refuses to change it
+          // on resume (HumanAndMachine-ai/Machines#1990). Only for that id, which Machines defines as OpenAI under
+          // the person's own sign-in, resume once more without a provider. Any other stored provider stays an error.
           const resumeThread = () => resumeWith(selection.modelProvider).catch((error) =>
-            selection.modelProvider && providerLockedNativeCodexThread(error) ? resumeWith(null) : Promise.reject(error));
+            selection.modelProvider === OFFICIAL_CODEX_PROVIDER && poolLockedNativeCodexThread(error)
+              ? resumeWith(null) : Promise.reject(error));
           // An archived session is unarchived and resumed; if that fails it is rebuilt like a missing one.
           const resumeUnarchived = () => resumeThread().catch((error) => !archivedNativeCodexThread(error, cursor) ? Promise.reject(error)
             : request("thread/unarchive", { threadId: cursor }).then(resumeThread, () => Promise.reject(error)));

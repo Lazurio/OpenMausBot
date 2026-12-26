@@ -646,6 +646,21 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(calls.some((call: { method: string }) => call.method === "turn/start")).toBe(true);
   });
 
+  it("never keeps a stored provider other than the retired pool: a real switch fails instead of resuming the old one", async () => {
+    await create({ mode: "resume" });
+    const dump = join(scratch, "provider-real-switch.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_THREAD_PROVIDER = "company_gateway";
+    process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
+    await instance.adapter.sendTurn({ threadId: "t-provider-switch", text: "continue", resumeCursor: "codex-thread-1", model: "gpt-5.4" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.at(-1)).toMatchObject({ ok: false });
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+    const resumes = calls.filter((call: { method: string }) => call.method === "thread/resume");
+    expect(resumes.every((call: { params: { modelProvider?: string } }) => call.params.modelProvider === "openai")).toBe(true);
+    expect(calls.some((call: { method: string }) => call.method === "turn/start")).toBe(false);
+  });
+
   it("resumes once with the selected provider when the stored thread already uses it", async () => {
     await create({ mode: "resume" });
     const dump = join(scratch, "provider-same.json");
