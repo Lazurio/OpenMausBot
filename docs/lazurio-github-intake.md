@@ -452,8 +452,9 @@ never retry a publication as a review or erase deduplication receipts.
 ### A review run without a verdict
 
 A review request must not stall. Every review run ends in one of two ways,
-and the webhook's instructions say so: a GitHub verdict (`APPROVED` or
-`CHANGES_REQUESTED`) on the head, or a pull request comment of its own by the
+and the webhook's instructions say so: a GitHub verdict (`APPROVED`,
+`CHANGES_REQUESTED`, or a review that leaves the approval to an Owner, below)
+on the head, or a pull request comment of its own by the
 account whose first line is `<!-- lazurio-review: blocked head=<head sha> -->`,
 followed by a sentence: why it is blocked and what is needed from whom. Every
 run that ends blocked posts that comment itself, even when an earlier run
@@ -461,6 +462,22 @@ already posted one on the same head, because only the current attempt's
 comment counts (Blocked ends it, below). Any other ending, a comment like
 "review not finished" included, is a run without a verdict.
 
+- **Left to an Owner.** Some repositories let this account review a change but
+  not approve it: a change of its own team or procedures, a CODEOWNERS path
+  that needs an Owner. A finished review with nothing blocking then ends as a
+  `COMMENTED` review whose first line is
+  `<!-- lazurio-review: owner-approval head=<head sha> -->`, followed by one
+  sentence: reviewed, no blocking defect found, waiting for an Owner's
+  approval, with a mention only of the Owner whose review is requested. The
+  intake takes it as the verdict of that head: no further attempt, no
+  `needs_recovery`, no comment of its own. It counts only from the account (by
+  id), recorded on the exact head after the head last changed, with that head
+  in the marker and a report below it; free text, another account's review or
+  a conversation comment never count, so a run that failed is still tried
+  again and reported. It is never an approval: a completion still waits for an
+  `APPROVED`, and branch rules see a plain comment. The Owner's approval of
+  that head starts no review; a new head or a new request does, as after any
+  verdict.
 - **Tried again.** When a run ends without a current-head verdict and the
   pull request still owes that review (the same head and request), the intake
   hands it over again under the key `<key>~attempt:<n>`, so the webhook's

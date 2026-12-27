@@ -2,6 +2,7 @@
 // webhook. Trusted text written by this server; everything GitHub returns goes
 // into the UNTRUSTED data block (server/github-intake.ts).
 import { blockedMarker, retryableMarker } from "./github-intake-recovery.ts";
+import { ownerApprovalMarker } from "./github-intake-review.ts";
 
 const LEGACY_INTAKE_WEBHOOK_PROMPT = [
   "Lazurio MausBot GitHub intake: one pull request needs this team. The event data names it (repository, number, url, head_sha), the trigger kind and why it was picked. Handle it according to your standing instructions.",
@@ -64,11 +65,16 @@ const continuedPrompt = (retryable: string, left: string) => [
 
 const UNFINISHED_RETRYABLE_INTAKE_WEBHOOK_PROMPT = continuedPrompt("If required checks are still pending after the bounded wait, or your own review is incomplete and can be continued without a person's decision", "the concrete remaining steps");
 
-export const INTAKE_WEBHOOK_PROMPT = [
+const OWN_REVIEW_FINISHED_INTAKE_WEBHOOK_PROMPT = [
   continuedPrompt("If required checks are still pending after the bounded wait, or a tool still fails for now after you tried to fix it", "what is finished, with its result, and the concrete remaining steps"),
   "- Your own unfinished review is not a blocker and never ends a run: no run is cut off after a few minutes, so continue in this run until the verdict, also when many files, images or states are left.",
 ].join("\n");
 
+export const INTAKE_WEBHOOK_PROMPT = [
+  OWN_REVIEW_FINISHED_INTAKE_WEBHOOK_PROMPT,
+  `- One more review counts as the verdict: it leaves the approval to an Owner. Use it, instead of a blocked comment, only when the review of head_sha is finished, you found nothing blocking, the evidence an approval needs is there, and the repository's rules alone keep this account from approving (a change of its own team or procedures, a CODEOWNERS path that needs an Owner). Submit one GitHub review with event=COMMENT and commit_id=head_sha whose first line is ${ownerApprovalMarker("HEAD_SHA")} with head_sha in place of HEAD_SHA, followed by one plain sentence: reviewed, no blocking defect found, waiting for an Owner's approval. In that sentence mention only the Owner whose review is requested; when no such request is pending, request one from an eligible Owner other than the author. Non-blocking notes go below. Verify that GitHub recorded it on head_sha and post no other comment about it. It is not an approval and carries no merge mandate. A blocking defect is still REQUEST_CHANGES; an unfinished review, a failed tool or a pending check never ends this way.`,
+].join("\n");
+
 /** Instructions this server shipped earlier: a webhook still holding one of
  * them is upgraded; operator-authored text is kept. */
-export const SHIPPED_INTAKE_WEBHOOK_PROMPTS: readonly string[] = [LEGACY_INTAKE_WEBHOOK_PROMPT, REVIEW_PUBLISH_INTAKE_WEBHOOK_PROMPT, PER_ENVIRONMENT_DEPLOYMENT_INTAKE_WEBHOOK_PROMPT, DEPLOYMENT_FACTS_INTAKE_WEBHOOK_PROMPT, ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, UNFINISHED_RETRYABLE_INTAKE_WEBHOOK_PROMPT];
+export const SHIPPED_INTAKE_WEBHOOK_PROMPTS: readonly string[] = [LEGACY_INTAKE_WEBHOOK_PROMPT, REVIEW_PUBLISH_INTAKE_WEBHOOK_PROMPT, PER_ENVIRONMENT_DEPLOYMENT_INTAKE_WEBHOOK_PROMPT, DEPLOYMENT_FACTS_INTAKE_WEBHOOK_PROMPT, ONE_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, OWN_BLOCKED_COMMENT_INTAKE_WEBHOOK_PROMPT, UNFINISHED_RETRYABLE_INTAKE_WEBHOOK_PROMPT, OWN_REVIEW_FINISHED_INTAKE_WEBHOOK_PROMPT];
