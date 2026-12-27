@@ -51,6 +51,19 @@ export interface ReviewReads {
   committerDate(): Promise<string | undefined>;
 }
 
+/** The first line of the COMMENTED review in which the account found nothing
+ * blocking on this head and leaves the approval to an Owner. */
+export const ownerApprovalMarker = (head: string): string => `<!-- lazurio-review: owner-approval head=${head} -->`;
+
+const OWNER_APPROVAL = "OWNER_APPROVAL_NEEDED";
+
+/** Whether a finished review leaves the approval of this head to an Owner.
+ * It is never an approval: `headVerdicts` does not read it. */
+export function leavesApprovalToOwner(review: GithubReview, head: string): boolean {
+  const [first, ...report] = (review.body ?? "").split(/\r?\n/);
+  return review.state === "COMMENTED" && review.commit_id === head && first === ownerApprovalMarker(head) && report.some((line) => line.trim());
+}
+
 /** The account's verdict on the head and its pending request. A review
  * counts only with the account's id once it is known; an event or a requested
  * reviewer may name the account without one. */
@@ -59,7 +72,8 @@ async function readReviewState(
 ): Promise<{ verdict?: HeadVerdict; request?: ReviewRequest }> {
   const named = (user: GithubUser | null | undefined) => Boolean(user) && user!.login.toLowerCase() === account.login.toLowerCase();
   const isAccount: IsAccount = (user) => named(user) && (account.id === undefined || user?.id === undefined || user.id === account.id);
-  const onHead = lastVerdictOnHead(await read.reviews(), head, (user) => named(user) && (account.id === undefined || user?.id === account.id));
+  const reviews = (await read.reviews()).map((review) => leavesApprovalToOwner(review, head) ? { ...review, state: OWNER_APPROVAL } : review);
+  const onHead = lastVerdictOnHead(reviews, head, (user) => named(user) && (account.id === undefined || user?.id === account.id));
   const pending = requestedReviewers.some(isAccount);
   if (!onHead && !pending) return {};
   const events = await read.events();
@@ -68,11 +82,11 @@ async function readReviewState(
   return { request, verdict: judgeVerdict(onHead, headChangedAt(await read.committerDate(), events)) };
 }
 
-/** The account's last APPROVED or CHANGES_REQUESTED on the head; a later
- * DISMISSED withdraws it. GitHub lists reviews in submission order. */
+/** The account's last APPROVED, CHANGES_REQUESTED or OWNER_APPROVAL on the
+ * head; a later DISMISSED withdraws it. GitHub lists reviews in submission order. */
 function lastVerdictOnHead(reviews: readonly GithubReview[], head: string, isReviewer: IsAccount): GithubReview | undefined {
   const last = reviews.filter((review) => isReviewer(review.user) && review.commit_id === head &&
-    ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)).at(-1);
+    ["APPROVED", "CHANGES_REQUESTED", OWNER_APPROVAL, "DISMISSED"].includes(review.state)).at(-1);
   return last && last.state !== "DISMISSED" ? last : undefined;
 }
 

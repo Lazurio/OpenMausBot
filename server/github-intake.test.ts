@@ -23,6 +23,7 @@ import {
 } from "./github-intake.ts";
 import { INTAKE_WEBHOOK_PROMPT, SHIPPED_INTAKE_WEBHOOK_PROMPTS } from "./github-intake-prompts.ts";
 import { answeredKey, blockedMarker, type RunReceipt } from "./github-intake-recovery.ts";
+import { ownerApprovalMarker } from "./github-intake-review.ts";
 import { maintenanceGuard, runTree, stopIntakeRun } from "./routes/github-intake.ts";
 import type { CoordinatorHost, HandoffView, HostTurnResult } from "./coordinator.ts";
 import { RuntimeCoordinator } from "./runtime-coordinator.ts";
@@ -33,7 +34,7 @@ import { WorkspaceBackupMaintenance } from "./workspace-backup-maintenance.ts";
 
 type Permission = "admin" | "maintain" | "write" | "triage" | "read";
 
-interface FakeReview { user: string; commit: string; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; at?: string }
+interface FakeReview { user: string; commit: string; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; at?: string; body?: string }
 type FakeEvent =
   | { event: "assigned" | "unassigned"; assignee: string; at: string; actor?: string }
   | { event: "review_requested" | "review_request_removed"; reviewer: string; at: string; actor: string }
@@ -166,10 +167,10 @@ class FakeGitHub {
     });
   }
   /** The account submits a review: GitHub drops its pending request. */
-  review(pr: FakePr, user: string, state: FakeReview["state"]): void {
+  review(pr: FakePr, user: string, state: FakeReview["state"], body?: string): void {
     this.change(pr, (p) => {
       p.requested = p.requested.filter((login) => login !== user);
-      p.reviews.push({ user, commit: p.head, state });
+      p.reviews.push({ user, commit: p.head, state, ...(body === undefined ? {} : { body }) });
     });
   }
   assign(pr: FakePr, who: string, actor = "alice"): void {
@@ -249,7 +250,7 @@ class FakeGitHub {
     if (m) {
       const pr = this.find(m[1], Number(m[2]));
       if (!pr) return notFound;
-      if (m[3]) return ok(paged(pr.reviews.map((review, i) => ({ id: i + 1, user: identity(review.user), commit_id: review.commit, state: review.state, submitted_at: review.at }))));
+      if (m[3]) return ok(paged(pr.reviews.map((review, i) => ({ id: i + 1, user: identity(review.user), commit_id: review.commit, state: review.state, submitted_at: review.at, body: review.body ?? "" }))));
       return ok({
         number: pr.number, title: pr.title, html_url: `https://github.test/${pr.repo}/pull/${pr.number}`,
         state: pr.open ? "open" : "closed", draft: pr.draft, user: identity(pr.author),
@@ -2529,6 +2530,109 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
     expect(h.events()[3]).not.toHaveProperty("previous_attempt");
   });
 
+  const toOwner = (head: string) => `${ownerApprovalMarker(head)}\r\n@matej, reviewed, no blocking defect found; it waits for your approval as Owner.\r\n\r\n— Pablo`;
+  const settle = async (h: ReturnType<typeof retryHarness>) => {
+    for (let poll = 0; poll < 3; poll++) {
+      h.github.advance(40 * 60_000);
+      await h.intake.pollOnce();
+    }
+  };
+
+  it("takes a review that leaves the approval to an Owner as the end: no further attempt, no needs_recovery, no comment", async () => {
+    const h = retryHarness({ escalate: "matej" });
+    const pr = h.github.pr({ repo: "acme/app", number: 7 });
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    h.github.review(pr, "henry-bot", "COMMENTED", toOwner(HEAD_A));
+    h.end("run-1");
+    await settle(h);
+    expect(h.queued).toHaveLength(1);
+    expect(h.intake.status()).toMatchObject({ state: "ok", needsRecovery: 0, attempts: {}, oldestOwed: null });
+    expect(h.intake.status().recent[0]).toMatchObject({ outcome: "already_reviewed", headSha: HEAD_A, reason: "OWNER_APPROVAL_NEEDED already on this head" });
+    expect(pr.comments).toHaveLength(0);
+
+    h.github.review(pr, "matej", "APPROVED");
+    await settle(h);
+    expect(h.queued).toHaveLength(1);
+    expect(pr.comments).toHaveLength(0);
+  });
+
+  it("reviews a new head, and the same head on a new request, after a review that left the approval to an Owner", async () => {
+    const h = retryHarness();
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    h.github.review(pr, "henry-bot", "COMMENTED", toOwner(HEAD_A));
+    h.end("run-1");
+    await settle(h);
+    h.github.request(pr, "henry-bot");
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(2);
+    expect(h.events()[1]).toMatchObject({ head_sha: HEAD_A, reason: "review_rerequested", last_verdict: { state: "OWNER_APPROVAL_NEEDED" } });
+    expect(h.events()[1]).not.toHaveProperty("previous_attempt");
+    h.github.review(pr, "henry-bot", "COMMENTED", toOwner(HEAD_A));
+    h.end("run-2");
+    h.github.push(pr, HEAD_B);
+    await h.intake.pollOnce();
+    expect(h.queued).toHaveLength(3);
+    expect(h.events()[2]).toMatchObject({ head_sha: HEAD_B, reason: "reviewed_before" });
+  });
+
+  it.each<[string, (pr: FakePr, h: ReturnType<typeof retryHarness>) => void]>([
+    ["a run that failed and left nothing", () => {}],
+    ["free text without the marker", (pr, h) => h.github.review(pr, "henry-bot", "COMMENTED", "No blocking defect found. An Owner has to approve.\n\n— Pablo")],
+    ["the marker below the first line", (pr, h) => h.github.review(pr, "henry-bot", "COMMENTED", `Reviewed.\n${toOwner(HEAD_A)}`)],
+    ["the marker of another head", (pr, h) => h.github.review(pr, "henry-bot", "COMMENTED", toOwner(HEAD_B))],
+    ["a review recorded on another commit", (pr, h) => h.github.change(pr, (p) => { p.reviews.push({ user: "henry-bot", commit: HEAD_B, state: "COMMENTED", body: toOwner(HEAD_A) }); })],
+    ["the marker without a report", (pr, h) => h.github.review(pr, "henry-bot", "COMMENTED", ownerApprovalMarker(HEAD_A))],
+    ["the marker in a conversation comment", (pr, h) => { h.github.comment(pr, "henry-bot", toOwner(HEAD_A)); }],
+    ["a review by another account", (pr, h) => h.github.review(pr, "matej", "COMMENTED", toOwner(HEAD_A))],
+  ])("tries again and escalates when the run ends with %s", async (_name, leave) => {
+    const h = retryHarness({ reviewAttempts: 2 });
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    leave(pr, h);
+    h.end("run-1", { status: "failed" });
+    h.github.advance(11 * 60_000);
+    await h.intake.pollOnce();
+    expect(keys(h)).toEqual([HEAD_A, `${HEAD_A}~attempt:2`]);
+    h.end("run-2", { status: "failed" });
+    await h.intake.pollOnce();
+    expect(h.intake.status()).toMatchObject({ state: "needs_recovery", needsRecovery: 1 });
+    expect(notices(pr)).toHaveLength(1);
+  });
+
+  it("never completes an assigned pull request on a review that leaves the approval to an Owner, only on the Owner's approval", async () => {
+    const h = retryHarness({ assignmentHandoff: true });
+    h.github.permissions.set("acme/app:alice", "write");
+    h.github.permissions.set("acme/app:matej", "admin");
+    await h.intake.pollOnce();
+    const pr = h.github.pr({ repo: "acme/app", number: 7 });
+    h.github.assign(pr, "henry-bot");
+    await h.intake.pollOnce();
+    expect(h.events().map((event) => event.kind)).toEqual(["review"]);
+    h.github.review(pr, "henry-bot", "COMMENTED", toOwner(HEAD_A));
+    h.end("run-1");
+    await settle(h);
+    expect(h.events().map((event) => event.kind)).toEqual(["review"]);
+    expect(h.intake.status()).toMatchObject({ state: "ok", needsRecovery: 0 });
+    h.github.review(pr, "matej", "APPROVED");
+    await h.intake.pollOnce();
+    expect(h.events().map((event) => event.kind)).toEqual(["review", "publish"]);
+  });
+
+  it("tells the instructions when a review leaves the approval to an Owner, and upgrades a webhook that does not say so", async () => {
+    expect(INTAKE_WEBHOOK_PROMPT).toContain(ownerApprovalMarker("HEAD_SHA"));
+    const h = retryHarness();
+    const pr = h.github.pr({ repo: "acme/app", number: 7, requested: ["henry-bot"] });
+    await h.intake.pollOnce();
+    h.webhooks.update(h.webhooks.list()[0].id, { prompt: SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)! });
+    expect(h.webhooks.list()[0].prompt).not.toContain("owner-approval");
+    h.end("run-1");
+    h.github.push(pr, HEAD_B);
+    await h.intake.pollOnce();
+    expect(h.webhooks.list()[0].prompt).toBe(INTAKE_WEBHOOK_PROMPT);
+  });
+
   it("tells the instructions how a run ends and how a later attempt continues", () => {
     expect(INTAKE_WEBHOOK_PROMPT).toContain(blockedMarker("HEAD_SHA"));
     expect(INTAKE_WEBHOOK_PROMPT).toContain("Read previous_attempt and its progress_comment first");
@@ -2539,8 +2643,8 @@ describe("GitHub intake: a review run without a verdict is tried again, then esc
   it("tells every run that ends blocked to post its own blocked comment, and upgrades a webhook holding the instructions shipped before", () => {
     expect(INTAKE_WEBHOOK_PROMPT).toContain("Every run that ends blocked posts this comment itself, even when an earlier run already posted one for the same head: only the current run's comment counts.");
     expect(INTAKE_WEBHOOK_PROMPT).not.toContain("exactly one pull request comment");
-    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)).toContain("Every run that ends blocked posts this comment itself");
-    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-1)).toContain("or your own review is incomplete and can be continued without a person's decision, post the blocked comment");
+    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-2)).toContain("Every run that ends blocked posts this comment itself");
+    expect(SHIPPED_INTAKE_WEBHOOK_PROMPTS.at(-2)).toContain("or your own review is incomplete and can be continued without a person's decision, post the blocked comment");
     expect(INTAKE_WEBHOOK_PROMPT).not.toContain("your own review is incomplete");
     expect(INTAKE_WEBHOOK_PROMPT).toContain("Your own unfinished review is not a blocker and never ends a run");
   });

@@ -2,7 +2,7 @@
 // a verdict. The intake (server/github-intake.ts) asks GitHub and delivers;
 // the contract is docs/lazurio-github-intake.md and server/github-intake.test.ts.
 import type { Notice } from "./github-intake-assignment.ts";
-import { ACTIVE_RUN, obligationOf, type GithubReview } from "./github-intake-review.ts";
+import { ACTIVE_RUN, leavesApprovalToOwner, obligationOf, type GithubReview } from "./github-intake-review.ts";
 import type { JsonValue } from "./schema.ts";
 
 /** What the intake reads of a native run: the server's routine run record. */
@@ -156,10 +156,10 @@ export function lastHandedOver<T extends HandedOver & { key: string }>(records: 
   return last ? { last, delivered: records.find((entry) => entry.key === last.key) ?? last } : null;
 }
 
-/** Whether the account gave a verdict on this head since `since`; a dismissed one was given too. */
+/** Whether the account gave a verdict on this head since `since`, or left the approval to an Owner; a dismissed one was given too. */
 export const hasVerdict = (reviews: readonly GithubReview[], account: string, head: string, since: number): boolean =>
   reviews.some((review) => review.user?.login?.toLowerCase() === account.toLowerCase() && review.commit_id === head &&
-    ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state) && Date.parse(review.submitted_at ?? "") >= since);
+    (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state) || leavesApprovalToOwner(review, head)) && Date.parse(review.submitted_at ?? "") >= since);
 
 /** `previous_attempt` of the next attempt's event: how the last one ended and what it left. */
 export function previousAttempt(attempt: number, runId: string | undefined, run: RunReceipt | null, progress: TeamNote | undefined): Record<string, JsonValue> {
